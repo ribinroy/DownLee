@@ -8,7 +8,8 @@ import ReactTimeAgo from 'react-time-ago';
 import { useLayoutContext } from '../components/Layout';
 import { TorrentStatusPanel } from '../components/TorrentStatusPanel';
 import { VpsUsageBar } from '../components/VpsUsageBar';
-import { type VpsFileEntry } from '../api';
+import { type TorrentClient, type VpsFileEntry } from '../api';
+import { TORRENT_CLIENTS } from '../utils/torrent';
 import { useVpsFiles, useDownloadVpsFile, useDeleteVpsRemote } from '../hooks/useVps';
 import { useTorrentConfig } from '../hooks/useTorrents';
 import { formatBytes, formatSpeed, formatTime } from '../utils/format';
@@ -176,19 +177,20 @@ export function VpsPage() {
   const { downloads, onStop, onRetry, vpsReady, showSecured } = useLayoutContext();
   const navigate = useNavigate();
   const { tab: tabParam } = useParams<{ tab?: string }>();
-  const tab: 'files' | 'transmission' | 'qbittorrent' =
-    tabParam === 'transmission' || tabParam === 'qbittorrent' ? tabParam : 'files';
+  const tab: 'files' | TorrentClient =
+    TORRENT_CLIENTS.find(c => c.id === tabParam)?.id ?? 'files';
   const [folderFilter, setFolderFilter] = useState('');
   const [search, setSearch] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
-  const [counts, setCounts] = useState<{ transmission: number | null; qbittorrent: number | null }>(
-    { transmission: null, qbittorrent: null });
+  const [counts, setCounts] = useState<Partial<Record<TorrentClient, number>>>({});
   // Stable callbacks with a no-op guard — the panel's count effect depends on
   // this identity, so an inline arrow + always-new object would loop forever.
-  const onTransmissionCount = useCallback(
-    (n: number) => setCounts(c => (c.transmission === n ? c : { ...c, transmission: n })), []);
-  const onQbittorrentCount = useCallback(
-    (n: number) => setCounts(c => (c.qbittorrent === n ? c : { ...c, qbittorrent: n })), []);
+  const setCount = useCallback(
+    (client: TorrentClient, n: number) => setCounts(c => (c[client] === n ? c : { ...c, [client]: n })), []);
+  const countCallbacks = useMemo(
+    () => Object.fromEntries(TORRENT_CLIENTS.map(c => [c.id, (n: number) => setCount(c.id, n)])) as
+      Record<TorrentClient, (n: number) => void>,
+    [setCount]);
 
   const filesQuery = useVpsFiles(showSecured);
   const groups = useMemo(() => filesQuery.data ?? [], [filesQuery.data]);
@@ -244,13 +246,11 @@ export function VpsPage() {
   // A client tab is only "active" when that client is configured (and, if
   // marked hidden, secured items are shown); otherwise we fall back to the
   // Files view (covers stale/bookmarked client URLs).
-  const transmissionConfigured = !!torrentConfig?.transmission?.configured
-    && (showSecured || !torrentConfig.transmission.hidden);
-  const qbittorrentConfigured = !!torrentConfig?.qbittorrent?.configured
-    && (showSecured || !torrentConfig.qbittorrent.hidden);
-  const torrentTabActive =
-    (tab === 'transmission' && transmissionConfigured) ||
-    (tab === 'qbittorrent' && qbittorrentConfigured);
+  const shownClients = TORRENT_CLIENTS.filter(c => {
+    const cfg = torrentConfig?.[c.id];
+    return !!cfg?.configured && (showSecured || !cfg.hidden);
+  });
+  const torrentTabActive = shownClients.some(c => c.id === tab);
   const filesVisible = !torrentTabActive;
 
   return (
@@ -313,43 +313,27 @@ export function VpsPage() {
         >
           <Folder className="w-4 h-4" /> Files{allEntries.length > 0 ? ` (${allEntries.length})` : ''}
         </button>
-        {transmissionConfigured && (
+        {shownClients.map(c => (
           <button
-            onClick={() => navigate(ROUTES.VPS_TRANSMISSION)}
+            key={c.id}
+            onClick={() => navigate(`${ROUTES.VPS}/${c.id}`)}
             className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === 'transmission'
+              tab === c.id
                 ? 'border-purple-500 text-white'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
-            <Magnet className="w-4 h-4" /> Transmission{counts.transmission ? ` (${counts.transmission})` : ''}
+            <Magnet className="w-4 h-4" /> {c.label}{counts[c.id] ? ` (${counts[c.id]})` : ''}
           </button>
-        )}
-        {qbittorrentConfigured && (
-          <button
-            onClick={() => navigate(ROUTES.VPS_QBITTORRENT)}
-            className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
-              tab === 'qbittorrent'
-                ? 'border-purple-500 text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <Magnet className="w-4 h-4" /> qBittorrent{counts.qbittorrent ? ` (${counts.qbittorrent})` : ''}
-          </button>
-        )}
+        ))}
       </div>
 
       {/* Torrent panels stay mounted so their counts keep refreshing for the tab badges */}
-      {transmissionConfigured && (
-        <div className={tab === 'transmission' ? '' : 'hidden'}>
-          <TorrentStatusPanel client="transmission" onCountChange={onTransmissionCount} />
+      {shownClients.map(c => (
+        <div key={c.id} className={tab === c.id ? '' : 'hidden'}>
+          <TorrentStatusPanel client={c.id} onCountChange={countCallbacks[c.id]} />
         </div>
-      )}
-      {qbittorrentConfigured && (
-        <div className={tab === 'qbittorrent' ? '' : 'hidden'}>
-          <TorrentStatusPanel client="qbittorrent" onCountChange={onQbittorrentCount} />
-        </div>
-      )}
+      ))}
 
       <div className={filesVisible ? '' : 'hidden'}>
       {/* Search */}

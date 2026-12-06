@@ -70,6 +70,8 @@ Main Thread
 |  |  |- base.py                    # Shared globals (socketio/web_app), JWT token_required
 |  |  |- torrent.py                 # Client-agnostic torrent dispatchers + Transmission backend (add/list/session/telegram dirs)
 |  |  |- qbittorrent.py             # qBittorrent WebUI API v2 backend (stdlib urllib + cookiejar)
+|  |  |- rtorrent.py                # rTorrent XML-RPC backend (stdlib xmlrpc.client, basic auth)
+|  |  |- torrent_pull.py            # "already pulled to DownLee?" matching (list annotation + auto-pull)
 |  |  |- vps.py                     # VPS SSH/SFTP connection helpers
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
@@ -256,9 +258,9 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/vps/download` - Download a file/directory to the home server
 - `POST /api/vps/delete-remote` - Delete on the VPS
 
-### Torrent Clients (Transmission + qBittorrent on the VPS)
-- **Both clients are configurable and live simultaneously.** Config is a nested `torrent_config` setting: `{transmission:{url,username,password_enc,download_dir,incomplete_dir,local_dir,stop_on_complete,hidden}, qbittorrent:{...}, telegram_default}`. A legacy flat Transmission config auto-migrates on read (`read_torrent_settings()` in `web_app/torrent.py`).
-- `web_app/torrent.py` provides **client-agnostic dispatchers** (`torrent_test/add_magnet/list/control/get/set_location/telegram_dirs`, `apply_torrent_session`) that take an explicit client and route to the Transmission backend (in the same file) or the qBittorrent backend (`web_app/qbittorrent.py`). Everything keys torrents by **hash** (Transmission RPC accepts hashes as `ids`; qBittorrent is hash-native), so one code path drives both.
+### Torrent Clients (Transmission, qBittorrent and rTorrent on the VPS)
+- **All three clients are configurable and live simultaneously** (`CLIENTS` in `web_app/torrent.py`). Config is a nested `torrent_config` setting: `{transmission:{url,username,password_enc,download_dir,incomplete_dir,local_dir,stop_on_complete,auto_pull,auto_pull_since,hidden}, qbittorrent:{...}, rtorrent:{...}, telegram_default}`. A legacy flat Transmission config auto-migrates on read (`read_torrent_settings()` in `web_app/torrent.py`).
+- `web_app/torrent.py` provides **client-agnostic dispatchers** (`torrent_test/add_magnet/list/control/get/set_location/telegram_dirs`, `apply_torrent_session`) that take an explicit client and route to the Transmission backend (in the same file), the qBittorrent backend (`web_app/qbittorrent.py`) or the rTorrent backend (`web_app/rtorrent.py`). Everything keys torrents by **hash** (Transmission RPC accepts hashes as `ids`; qBittorrent and rTorrent are hash-native), so one code path drives all three.
 - `GET /api/settings/torrent` - Both clients' config (passwords never exposed) + `telegram_default`
 - `POST /api/settings/torrent` - Save one client (`{client, url, username, password?, download_dir?, incomplete_dir?}`); Transmission URL normalized to the RPC endpoint, qBittorrent uses the base WebUI URL; password encrypted at rest
 - `DELETE /api/settings/torrent?client=...` / `POST /api/settings/torrent/telegram-default` (`{client|null}`)
@@ -278,6 +280,47 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/settings/torrent/hidden` - `{client, hidden}` (default off; carried over by a full save like `stop_on_complete`). A hidden client is left out of the VPS page tabs and the add dialog's client picker unless secured items are shown (double-click Live, the same `showSecured` that reveals secured sources); Settings and the Telegram routing still list it, and a bookmarked tab URL falls back to Files
 - Temp folder: `apply_torrent_session()` pushes the incomplete/temp dir (Transmission `session-set incomplete-dir`; qBittorrent `setPreferences temp_path`), applied on config save + re-applied before each add. The client downloads into the temp dir, then moves to the torrent's download dir on completion.
 - Frontend: Settings → VPS shows a `TorrentClientCard` per client; the VPS page has per-client tabs (Files · Transmission · qBittorrent), each its own `TorrentStatusPanel` (hash-based multi-select). Pasted magnets pick the client in `AddUrlModal`.
+
+#### rTorrent
+
+`web_app/rtorrent.py`, XML-RPC through stdlib `xmlrpc.client` (no new
+dependency). rTorrent only speaks SCGI itself; a seedbox exposes it over HTTP as
+an `/RPC2` mount or ruTorrent's `plugins/rpc/rpc.php` proxy, behind ruTorrent's
+basic auth. `normalize_client_url()` points a bare `.../rutorrent/` URL at that
+plugin and keeps anything else. Credentials go in an `Authorization` header from
+a custom transport, never the URL (a password with `@`/`:` would need escaping).
+Every failure is a `ValueError` with a reason (401 → wrong login, 404 → "no RPC
+endpoint at that URL", faults → `rTorrent: <faultString>`).
+
+- **List** is one `d.multicall2` over view `main`. The timestamp fields
+  (`d.timestamp.finished/started`, ruTorrent's `d.custom=addtime`) fault the
+  whole call on a build without them, so it retries with `CORE_FIELDS` and
+  remembers that endpoint (`_core_only`).
+- **Status is flags**: hashing → `checking`; stopped (`d.state` 0) or paused
+  (`d.is_active` 0) → `completed` when complete, else `stopped`; running →
+  `seeding`/`downloading`. `d.message` is tracker chatter while running, so it
+  is only reported as `error` on a stopped/checking torrent.
+- **Paths**: for a multi-file torrent `d.directory` is its own folder
+  (`download_dir` = its parent, `content_path` = it); for a single file it is
+  the folder holding it. File paths in details get the top folder prefixed, as
+  the shared shape expects.
+- **Hashes** are upper-case in rTorrent; rows report lower-case like the other
+  clients, calls send upper-case.
+- **What it lacks** - and the UI hides rather than letting it 400, from one
+  frontend table (`TORRENT_CLIENTS` in `utils/torrent.ts`: `forceStart`,
+  `rename`, `tempDir`, URL label/help): no temp folder (`incomplete_dir`
+  ignored, session apply and `set_location` are no-ops - the data is already
+  final), no force-start (it is a plain start; `force_start` is `None`), no
+  renames (refused with a reason), file priorities `skip|normal|high` only,
+  stats are since rTorrent started. **Remove with data** erases the torrent and
+  then deletes its `content_path` over the VPS SFTP connection
+  (`vps_downloader.delete_remote`), since `d.erase` keeps the files.
+- Control commands for many hashes go in one `system.multicall`; a failed entry
+  doesn't stop the rest, and the first fault is raised after they ran.
+- Frontend: every client picker, card and tab loops over `TORRENT_CLIENTS`
+  (VPS page tabs at `/vps/<client>`, Settings cards, the Telegram fallback and
+  per-channel pickers, the add dialog), so a fourth client is one entry there
+  plus a backend module.
 
 #### Torrent watcher (stop seeding on completion)
 
@@ -316,7 +359,11 @@ client's WebUI/RPC and then SFTP.
 
 - **Only what finishes after it was switched on**: `done_date >= auto_pull_since`.
   The normalized torrent shape carries `done_date` for this (Transmission
-  `doneDate`, qBittorrent `completion_on`; 0 = not finished/unknown). Switching
+  `doneDate`, qBittorrent `completion_on`, rTorrent `d.timestamp.finished`;
+  0 = not finished/unknown). With no finish time (an older rTorrent), a torrent
+  the watcher itself saw unfinished and now sees finished counts as finishing
+  now (`_seen_incomplete`, in memory) - one already finished when first seen is
+  left alone. Switching
   it on must not pull the client's whole history; a config with the flag but no
   stamp pulls nothing.
 - **Ready = `seeding`/`seed-wait`/`completed` at 100%**, never the raw percentage

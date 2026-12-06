@@ -207,6 +207,13 @@ describe('TorrentStatusPanel - rows', () => {
     expect(action('Unknown.mkv', "Force start - jump the client's download queue")).toBeInTheDocument();
   });
 
+  it('rTorrent has no queue, so no force start is offered', async () => {
+    vi.mocked(api.fetchTorrentList).mockResolvedValue(list(torrent({ force_start: null })));
+    renderPanel('rtorrent');
+    await screen.findByText('Ubuntu.iso');
+    expect(screen.queryByTitle("Force start - jump the client's download queue")).toBeNull();
+  });
+
   it('remove asks first; "Remove with data" deletes the files too', async () => {
     vi.mocked(api.fetchTorrentList).mockResolvedValue(list(torrent()));
     renderPanel();

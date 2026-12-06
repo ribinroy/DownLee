@@ -212,3 +212,23 @@ def test_removed_torrents_are_forgotten(env):
     listings['transmission'] = []
     w.tick()
     assert w._pulled == set() and w._pull_attempts == {}
+
+
+# --- clients with no finish time (an older rTorrent) ----------------------------
+
+def test_no_finish_time_pulls_one_it_watched_finish(env):
+    w, listings, dl, _ = env
+    listings['transmission'] = [torrent(status='downloading', pct=40.0, done=0)]
+    w.tick()
+    listings['transmission'] = [torrent(done=0)]
+    w.tick()
+    assert len(dl.calls) == 1
+
+
+def test_no_finish_time_and_never_seen_unfinished_is_left_alone(env):
+    """Already finished when first seen: can't tell when, so don't guess."""
+    w, listings, dl, _ = env
+    listings['transmission'] = [torrent(done=0)]
+    w.tick()
+    w.tick()
+    assert dl.calls == []

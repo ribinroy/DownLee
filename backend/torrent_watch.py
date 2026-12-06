@@ -33,6 +33,11 @@ and the network watchdog all apply. Its rules:
 
   * **Only torrents that finish after it was switched on** (`done_date >=
     auto_pull_since`), so turning it on doesn't pull the client's whole history.
+    A client that reports no finish time (an rTorrent build without
+    `d.timestamp.finished`) falls back to what the watcher saw: a torrent it
+    has seen unfinished and now sees finished, finished just now. That memory
+    is in-process, so one that finishes while the service is down is not
+    auto-pulled - the safe direction to be wrong in.
   * **Never a second pull.** A torrent with any VPS transfer record - running,
     failed, stopped, or one the user deleted from the list - is left alone,
     and so is one whose bytes are already on disk. Deleting a download is a
@@ -79,6 +84,8 @@ class TorrentWatcher(threading.Thread):
         # already pulled / given up on), and refused attempts per pair.
         self._pulled = set()
         self._pull_attempts = {}
+        # (client, hash) seen below 100% - the finish-time fallback.
+        self._seen_incomplete = set()
 
     def run(self):
         while True:
@@ -119,6 +126,7 @@ class TorrentWatcher(threading.Thread):
         self._handled &= seen
         self._pulled &= seen
         self._pull_attempts = {k: v for k, v in self._pull_attempts.items() if k in seen}
+        self._seen_incomplete &= seen
 
     def _stop_seeding(self, client, cfg, torrents):
         done = [t for t in torrents
@@ -140,11 +148,21 @@ class TorrentWatcher(threading.Thread):
             # everything would be the wrong guess, so pull nothing.
             logger.debug(f"Auto-pull on {client} has no start time; skipping")
             return
+        for t in torrents:
+            if t.get("hash") and (t.get("percent_done") or 0) < 100:
+                self._seen_incomplete.add((client, t["hash"]))
+
+        def finished_since(t):
+            if t.get("done_date"):
+                return t["done_date"] >= since
+            # No finish time from the client: only one we watched finish counts
+            return (client, t["hash"]) in self._seen_incomplete
+
         ready = [t for t in torrents
                  if t.get("hash") and (client, t["hash"]) not in self._pulled
                  and t.get("status") in PULLABLE_STATUSES
                  and (t.get("percent_done") or 0) >= 100
-                 and (t.get("done_date") or 0) >= since]
+                 and finished_since(t)]
         if not ready:
             return
 

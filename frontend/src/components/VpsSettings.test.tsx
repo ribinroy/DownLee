@@ -47,7 +47,7 @@ const clientConfig = (over: Partial<api.TorrentClientConfig> = {}): api.TorrentC
   stop_on_complete: true, auto_pull: false, hidden: false, ...over,
 });
 const torrentConfig = (over: Partial<api.TorrentConfig> = {}): api.TorrentConfig => ({
-  transmission: clientConfig(), qbittorrent: clientConfig(), telegram_default: null, ...over,
+  transmission: clientConfig(), qbittorrent: clientConfig(), rtorrent: clientConfig(), telegram_default: null, ...over,
 });
 const transmissionOn = clientConfig({
   configured: true, url: 'https://box/transmission/rpc', username: 'hs', has_password: true,
@@ -493,6 +493,20 @@ describe('VpsSettings - torrent clients', () => {
     // An unconfigured client has no behaviour switches to flip
     card('qBittorrent').open();
     expect(screen.getAllByRole('checkbox')).toHaveLength(3);
+  });
+
+  it('rTorrent has its own card: XML-RPC URL help, and no temp folder to set', async () => {
+    renderWithClient(<VpsSettings />);
+    await screen.findByText('hs@box.seedhost.eu:2222');
+    expect(screen.getAllByRole('heading').map(h => h.textContent))
+      .toEqual(expect.arrayContaining(['Transmission', 'qBittorrent', 'rTorrent']));
+    card('rTorrent').open();
+    const rt = card('rTorrent');
+    expect(rt.q.getByText('XML-RPC URL')).toBeInTheDocument();
+    expect(rt.q.getByText(/plugins\/rpc\/rpc\.php on save/)).toBeInTheDocument();
+    expect(rt.q.queryByText('Temp (incomplete) folder')).toBeNull();
+    card('Transmission').open();
+    expect(card('Transmission').q.getByText('Temp (incomplete) folder')).toBeInTheDocument();
   });
 
   it('removing a client asks first, then deletes just that one', async () => {

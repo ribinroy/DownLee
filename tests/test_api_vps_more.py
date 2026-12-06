@@ -808,7 +808,9 @@ def test_usage_reports_a_failed_snapshot_without_failing(client, db, auth, usage
 def test_usage_sums_the_torrent_clients_and_isolates_a_failing_one(
         client, db, auth, usage, monkeypatch):
     from backend.web_app import torrent as tor
-    monkeypatch.setattr(browse_route, 'load_torrent_config', lambda c: {'url': 'x'})
+    # Two of the three clients configured; rTorrent left out
+    monkeypatch.setattr(browse_route, 'load_torrent_config',
+                        lambda c: None if c == 'rtorrent' else {'url': 'x'})
 
     def stats(client_name):
         if client_name == 'qbittorrent':

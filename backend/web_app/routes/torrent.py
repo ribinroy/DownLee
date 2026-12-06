@@ -16,7 +16,7 @@ from backend.web_app.base import (
 )
 from backend.web_app.torrent import (
     CLIENTS, read_torrent_settings, write_torrent_settings, load_torrent_config,
-    apply_torrent_session, normalize_transmission_url,
+    apply_torrent_session, normalize_transmission_url, normalize_client_url,
     torrent_test, torrent_add_magnet, torrent_add_file, torrent_list, torrent_control,
     torrent_details, torrent_set_file_priority, torrent_rename,
     torrent_temp_dirs, torrent_file_candidates,
@@ -50,12 +50,11 @@ class TorrentRoutesMixin:
         @self.app.route("/api/settings/torrent", methods=["GET"])
         @token_required
         def get_torrent_config():
-            """Return both clients' saved config (passwords never exposed) and
-            the Telegram-magnet default client."""
+            """Return every client's saved config (passwords never exposed)
+            and the Telegram-magnet default client."""
             settings = read_torrent_settings()
             return jsonify({
-                "transmission": _client_summary(settings, "transmission"),
-                "qbittorrent": _client_summary(settings, "qbittorrent"),
+                **{client: _client_summary(settings, client) for client in CLIENTS},
                 "telegram_default": settings.get("telegram_default"),
             })
 
@@ -70,11 +69,7 @@ class TorrentRoutesMixin:
             client = (data.get("client") or "").strip()
             if client not in CLIENTS:
                 return jsonify({"error": "Unknown torrent client"}), 400
-            url = (data.get("url") or "").strip()
-            if client == "transmission":
-                url = normalize_transmission_url(url)
-            else:
-                url = url.rstrip("/")
+            url = normalize_client_url(client, data.get("url"))
             if not url.startswith(("http://", "https://")):
                 return jsonify({"error": "A valid http(s) URL is required"}), 400
 
@@ -106,8 +101,9 @@ class TorrentRoutesMixin:
             }
             # If this is the only configured client and no Telegram default is
             # set yet, make it the default so Telegram magnets work out of the box.
-            other = "qbittorrent" if client == "transmission" else "transmission"
-            if not settings.get("telegram_default") and not (settings.get(other) or {}).get("url"):
+            others = [c for c in CLIENTS if c != client]
+            if not settings.get("telegram_default") and not any(
+                    (settings.get(o) or {}).get("url") for o in others):
                 settings["telegram_default"] = client
             write_torrent_settings(settings)
 
@@ -235,8 +231,7 @@ class TorrentRoutesMixin:
             client = (data.get("client") or "").strip()
             if client not in CLIENTS:
                 return jsonify({"success": False, "error": "Unknown torrent client"}), 400
-            url = (data.get("url") or "").strip()
-            url = normalize_transmission_url(url) if client == "transmission" else url.rstrip("/")
+            url = normalize_client_url(client, data.get("url"))
             if not url.startswith(("http://", "https://")):
                 return jsonify({"success": False, "error": "A valid http(s) URL is required"}), 400
             password = data.get("password")

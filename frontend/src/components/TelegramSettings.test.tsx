@@ -23,8 +23,9 @@ const clientConfig = (configured: boolean): api.TorrentClientConfig => ({
   configured, url: '', username: '', has_password: false, download_dir: '', incomplete_dir: '', local_dir: '',
   stop_on_complete: true, auto_pull: false, hidden: false,
 });
-const torrentConfig = (transmission = false, qbittorrent = false): api.TorrentConfig => ({
-  transmission: clientConfig(transmission), qbittorrent: clientConfig(qbittorrent), telegram_default: null,
+const torrentConfig = (transmission = false, qbittorrent = false, rtorrent = false): api.TorrentConfig => ({
+  transmission: clientConfig(transmission), qbittorrent: clientConfig(qbittorrent),
+  rtorrent: clientConfig(rtorrent), telegram_default: null,
 });
 
 const user: api.TelegramUser = { id: 1, username: 'ribin', first_name: 'Ribin', last_name: 'Roy', phone: '491234' };
@@ -242,6 +243,15 @@ describe('TelegramSettings - monitored channels', () => {
     expect(await screen.findByText('Movies')).toBeInTheDocument();
     expect(screen.getByText('-100123')).toBeInTheDocument();
     expect(screen.queryByTitle('Torrent client for magnets posted in this channel')).toBeNull();
+  });
+
+  it('offers rTorrent once it is configured', async () => {
+    vi.mocked(api.fetchTelegramStatus).mockResolvedValue(signedIn());
+    vi.mocked(api.fetchTorrentConfig).mockResolvedValue(torrentConfig(true, false, true));
+    renderWithClient(<TelegramSettings />);
+    const select = await screen.findByTitle('Torrent client for magnets posted in this channel');
+    expect(within(select).getAllByRole('option').map(o => o.textContent))
+      .toEqual(['Default magnet client', 'Transmission', 'rTorrent']);
   });
 
   it('routes a channel\'s magnets to one client; only configured clients are offered', async () => {

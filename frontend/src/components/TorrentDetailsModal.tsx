@@ -6,7 +6,7 @@ import { useLayoutContext } from './Layout';
 import type { Download } from '../types';
 import { notify, useErrorToast } from '../lib/notify';
 import { formatBytes, formatTime } from '../utils/format';
-import { commonRoot } from '../utils/torrent';
+import { commonRoot, torrentClientInfo } from '../utils/torrent';
 import type { TorrentClient, TorrentFile, TorrentFilePriority } from '../api';
 
 /** Above this many files the list gets a filter box. */
@@ -145,7 +145,7 @@ function InlineRename({ initial, onSubmit, onCancel, label, className = '' }: {
   );
 }
 
-function FileRow({ file, root, priorities, selected, onToggle, onPriority, renaming, onRenameStart, onRename, onRenameCancel, pull }: {
+function FileRow({ file, root, priorities, selected, onToggle, onPriority, canRename, renaming, onRenameStart, onRename, onRenameCancel, pull }: {
   file: TorrentFile;
   pull: ReactNode;
   root: string | null;
@@ -153,6 +153,7 @@ function FileRow({ file, root, priorities, selected, onToggle, onPriority, renam
   selected: boolean;
   onToggle: () => void;
   onPriority: (p: TorrentFilePriority) => void;
+  canRename: boolean;
   renaming: boolean;
   onRenameStart: () => void;
   onRename: (name: string) => void;
@@ -182,14 +183,14 @@ function FileRow({ file, root, priorities, selected, onToggle, onPriority, renam
               <span className={skipped ? 'text-slate-500' : 'text-slate-200'}>{name}</span>
             </span>
             {/* Shown on hover with a mouse; always there on touch */}
-            <button
+            {canRename && <button
               onClick={onRenameStart}
               aria-label={`Rename ${name}`}
               title="Rename on the VPS"
               className="shrink-0 p-1 rounded text-slate-500 hover:text-white hover:bg-slate-700/60 [@media(pointer:fine)]:opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
             >
               <Pencil className="w-3.5 h-3.5" />
-            </button>
+            </button>}
           </>
         )}
         {pull}
@@ -236,6 +237,8 @@ export function TorrentDetailsModal({ client, hash, name, pulled = false, onClos
   onClose: () => void;
 }) {
   const details = useTorrentDetails(client, hash);
+  // rTorrent can't rename over RPC - no pencils rather than a refusal
+  const canRename = torrentClientInfo(client).rename;
   useErrorToast(details.error, "Couldn't load the torrent");
   const [filter, setFilter] = useState('');
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -353,7 +356,7 @@ export function TorrentDetailsModal({ client, hash, name, pulled = false, onClos
             ) : (
               <h2 id="torrent-title" className="group text-base font-semibold text-white break-words">
                 {t?.name ?? name}
-                {t && (
+                {t && canRename && (
                   <button
                     onClick={() => setRenaming('torrent')}
                     aria-label="Rename torrent"
@@ -472,6 +475,7 @@ export function TorrentDetailsModal({ client, hash, name, pulled = false, onClos
                         selected={selected.has(f.index)}
                         onToggle={() => toggle(f.index)}
                         onPriority={p => setPriority.mutate({ indices: [f.index], priority: p })}
+                        canRename={canRename}
                         renaming={renaming === f.index}
                         onRenameStart={() => setRenaming(f.index)}
                         onRename={n => runRename(n, f.path)}

@@ -1,17 +1,17 @@
 """Torrent-client helpers.
 
-Two clients are supported side-by-side: Transmission (JSON-RPC) and qBittorrent
-(WebUI API v2, in qbittorrent.py). Config lives in the `torrent_config` setting
+Three clients are supported side-by-side: Transmission (JSON-RPC), qBittorrent
+(WebUI API v2, in qbittorrent.py) and rTorrent (XML-RPC, in rtorrent.py). Config lives in the `torrent_config` setting
 as a nested document keyed by client, with a `telegram_default` pointer for
 unattended Telegram-channel magnets. The `torrent_*` dispatchers take an explicit
 client and route to the right backend; everything keys torrents by hash so one
-code path drives both."""
+code path drives all three."""
 import json
 import posixpath
 import urllib.parse
 from backend.database import get_db
 
-CLIENTS = ("transmission", "qbittorrent")
+CLIENTS = ("transmission", "qbittorrent", "rtorrent")
 
 # Telegram-sourced magnets are routed to dedicated subfolders (in-progress data
 # temps through 'progress').
@@ -42,6 +42,18 @@ def normalize_transmission_url(url: str) -> str:
 # Config storage (nested, per-client)
 # ---------------------------------------------------------------------------
 
+def normalize_client_url(client: str, url: str) -> str:
+    """A client's URL as stored: Transmission's RPC endpoint, rTorrent's
+    XML-RPC endpoint, qBittorrent's base WebUI URL."""
+    url = (url or "").strip()
+    if client == "transmission":
+        return normalize_transmission_url(url)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import normalize_rtorrent_url
+        return normalize_rtorrent_url(url)
+    return url.rstrip("/")
+
+
 def read_torrent_settings() -> dict:
     """Return the raw nested torrent config (sub-configs keep `password_enc`).
 
@@ -49,11 +61,11 @@ def read_torrent_settings() -> dict:
     {transmission: <old>, telegram_default: 'transmission'}."""
     raw = get_db().get_setting("torrent_config")
     if not raw:
-        return {"transmission": {}, "qbittorrent": {}, "telegram_default": None}
+        return {"transmission": {}, "qbittorrent": {}, "rtorrent": {}, "telegram_default": None}
     try:
         cfg = json.loads(raw)
     except Exception:
-        return {"transmission": {}, "qbittorrent": {}, "telegram_default": None}
+        return {"transmission": {}, "qbittorrent": {}, "rtorrent": {}, "telegram_default": None}
     if "url" in cfg and "transmission" not in cfg and "qbittorrent" not in cfg:
         # Legacy flat Transmission config.
         return {
@@ -65,10 +77,12 @@ def read_torrent_settings() -> dict:
                 "incomplete_dir": cfg.get("incomplete_dir", ""),
             },
             "qbittorrent": {},
+            "rtorrent": {},
             "telegram_default": "transmission" if cfg.get("url") else None,
         }
     cfg.setdefault("transmission", {})
     cfg.setdefault("qbittorrent", {})
+    cfg.setdefault("rtorrent", {})
     cfg.setdefault("telegram_default", None)
     return cfg
 
@@ -321,6 +335,7 @@ _TRANSMISSION_PRIORITY = {-1: 'low', 0: 'normal', 1: 'high'}
 FILE_PRIORITIES = {
     "transmission": ["skip", "low", "normal", "high"],
     "qbittorrent": ["skip", "normal", "high", "max"],
+    "rtorrent": ["skip", "normal", "high"],
 }
 
 
@@ -480,6 +495,8 @@ def apply_torrent_session(cfg):
     if cfg.get("client") == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_apply_session
         qbit_apply_session(cfg)
+    elif cfg.get("client") == "rtorrent":
+        return  # no temp/incomplete folder in rTorrent
     else:
         transmission_apply_session(cfg)
 
@@ -489,6 +506,9 @@ def torrent_test(client, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_test
         return qbit_test(cfg)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_test
+        return rtorrent_test(cfg)
     return transmission_test(cfg)
 
 
@@ -497,6 +517,9 @@ def torrent_list(client, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_list
         return qbit_list(cfg)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_list
+        return rtorrent_list(cfg)
     return transmission_list(cfg)
 
 
@@ -505,6 +528,9 @@ def torrent_get(client, torrent_hash, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_get
         return qbit_get(cfg, torrent_hash)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_get
+        return rtorrent_get(cfg, torrent_hash)
     return transmission_get(cfg, torrent_hash)
 
 
@@ -524,11 +550,14 @@ def torrent_details(client, torrent_hash, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_details
         return qbit_details(cfg, torrent_hash)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_details
+        return rtorrent_details(cfg, torrent_hash)
     return transmission_details(cfg, torrent_hash)
 
 
 # What renaming the torrent itself does, per client - the UI says so up front
-TORRENT_RENAME_RENAMES_FOLDER = {"transmission": True, "qbittorrent": False}
+TORRENT_RENAME_RENAMES_FOLDER = {"transmission": True, "qbittorrent": False, "rtorrent": False}
 
 
 def torrent_rename(client, torrent_hash, new_name, path=None, config=None):
@@ -541,6 +570,9 @@ def torrent_rename(client, torrent_hash, new_name, path=None, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_rename
         return qbit_rename(cfg, torrent_hash, path, new_name)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_rename
+        return rtorrent_rename(cfg, torrent_hash, path, new_name)
     return transmission_rename(cfg, torrent_hash, path, new_name)
 
 
@@ -554,6 +586,9 @@ def torrent_set_file_priority(client, torrent_hash, indices, priority, config=No
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_set_file_priority
         return qbit_set_file_priority(cfg, torrent_hash, indices, priority)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_set_file_priority
+        return rtorrent_set_file_priority(cfg, torrent_hash, indices, priority)
     return transmission_set_file_priority(cfg, torrent_hash, indices, priority)
 
 
@@ -564,6 +599,9 @@ def torrent_stats(client, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_stats
         return qbit_stats(cfg)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_stats
+        return rtorrent_stats(cfg)
     return transmission_stats(cfg)
 
 
@@ -572,6 +610,9 @@ def torrent_control(client, action, hashes, delete_data=False, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_control
         return qbit_control(cfg, action, hashes, delete_data)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_control
+        return rtorrent_control(cfg, action, hashes, delete_data)
     return transmission_control(cfg, action, hashes, delete_data)
 
 
@@ -580,6 +621,9 @@ def torrent_set_location(client, hashes, location, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_set_location
         return qbit_set_location(cfg, hashes, location)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_set_location
+        return rtorrent_set_location(cfg, hashes, location)
     return transmission_set_location(cfg, hashes, location)
 
 
@@ -593,6 +637,9 @@ def torrent_add_magnet(client, magnet, download_dir=None, incomplete_dir=None, p
         from backend.web_app.qbittorrent import qbit_add_magnet
         return qbit_add_magnet(cfg, magnet, download_dir=target_dir,
                                incomplete_dir=incomplete_dir, paused=paused)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_add_magnet
+        return rtorrent_add_magnet(cfg, magnet, download_dir=target_dir, paused=paused)
     res = transmission_add_magnet(magnet, download_dir=target_dir,
                                   incomplete_dir=incomplete_dir, paused=paused, config=cfg)
     t = res.get("torrent-added") or res.get("torrent-duplicate") or {}
@@ -612,6 +659,9 @@ def torrent_add_file(client, torrent_bytes, download_dir=None, incomplete_dir=No
         from backend.web_app.qbittorrent import qbit_add_file
         return qbit_add_file(cfg, torrent_bytes, download_dir=target_dir,
                              incomplete_dir=incomplete_dir, paused=paused)
+    if client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_add_file
+        return rtorrent_add_file(cfg, torrent_bytes, download_dir=target_dir, paused=paused)
     res = transmission_add_file(torrent_bytes, download_dir=target_dir,
                                 incomplete_dir=incomplete_dir, paused=paused, config=cfg)
     t = res.get("torrent-added") or res.get("torrent-duplicate") or {}
@@ -637,6 +687,9 @@ def torrent_telegram_dirs(client, config=None):
     if client == "qbittorrent":
         from backend.web_app.qbittorrent import qbit_default_dir
         default_dir = qbit_default_dir(cfg)
+    elif client == "rtorrent":
+        from backend.web_app.rtorrent import rtorrent_default_dir
+        default_dir = rtorrent_default_dir(cfg)
     else:
         default_dir = (transmission_rpc("session-get", config=cfg).get("download-dir") or "").rstrip("/")
     parent = posixpath.dirname(default_dir)

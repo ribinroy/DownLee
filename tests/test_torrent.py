@@ -164,7 +164,7 @@ def test_legacy_flat_transmission_config_is_migrated(monkeypatch):
     cfg = tor.read_torrent_settings()
     assert cfg['transmission']['url'].endswith('/transmission/rpc')
     assert cfg['transmission']['password_enc'] == 'enc'
-    assert cfg['qbittorrent'] == {}
+    assert cfg['qbittorrent'] == {} and cfg['rtorrent'] == {}
     assert cfg['telegram_default'] == 'transmission'
 
 
@@ -172,7 +172,7 @@ def test_missing_or_broken_config_yields_an_empty_shape(monkeypatch):
     for raw in (None, '', 'not json'):
         monkeypatch.setattr(tor, 'get_db', lambda raw=raw: FakeDB(raw))
         cfg = tor.read_torrent_settings()
-        assert cfg == {'transmission': {}, 'qbittorrent': {}, 'telegram_default': None}
+        assert cfg == {'transmission': {}, 'qbittorrent': {}, 'rtorrent': {}, 'telegram_default': None}
 
 
 def test_stop_on_complete_defaults_to_on():
