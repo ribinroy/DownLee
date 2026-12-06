@@ -333,3 +333,38 @@ def test_a_query_can_be_tried_from_the_settings_page(client, db, auth):
                       json={'command': 'echo "hi $SENDER_USERNAME"'})
     assert res.status_code == 200 and res.get_json()['output'] == 'hi admin'
     assert client.post('/api/settings/queries/test', headers=auth, json={}).status_code == 400
+
+
+# --- settings tabs hidden until unlocked -------------------------------------------
+
+def test_hidden_settings_tabs_start_empty(client, db, auth):
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': []}
+
+
+def test_hidden_settings_tabs_save_deduplicated_and_read_back(client, db, auth):
+    res = client.put('/api/settings/hidden-tabs', headers=auth, json={'hidden': ['vps', ' cookies ', 'vps']})
+    assert res.status_code == 200
+    assert res.get_json() == {'hidden': ['vps', 'cookies']}
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': ['vps', 'cookies']}
+    # An empty list shows everything again
+    client.put('/api/settings/hidden-tabs', headers=auth, json={'hidden': []})
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': []}
+
+
+@pytest.mark.parametrize('body', [{}, {'hidden': 'vps'}, {'hidden': [1]}, {'hidden': ['../etc']}, {'hidden': ['']}])
+def test_hidden_settings_tabs_refuse_anything_but_tab_ids(client, db, auth, body):
+    res = client.put('/api/settings/hidden-tabs', headers=auth, json=body)
+    assert res.status_code == 400
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': []}
+
+
+def test_hidden_settings_tabs_survive_a_corrupt_setting(client, db, auth):
+    db.set_setting('hidden_settings_tabs', '{not json')
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': []}
+    db.set_setting('hidden_settings_tabs', '{"vps": true}')
+    assert client.get('/api/settings/hidden-tabs', headers=auth).get_json() == {'hidden': []}
+
+
+def test_hidden_settings_tabs_need_a_login(client, db):
+    assert client.get('/api/settings/hidden-tabs').status_code == 401
+    assert client.put('/api/settings/hidden-tabs', json={'hidden': []}).status_code == 401

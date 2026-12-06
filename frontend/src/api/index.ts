@@ -596,6 +596,25 @@ export async function saveCookies(cookies: string): Promise<{ status?: string; e
   return response.json();
 }
 
+// Settings tabs hidden until the secured view is unlocked
+export async function fetchHiddenSettingsTabs(): Promise<string[]> {
+  const response = await authFetch(`/api/settings/hidden-tabs`);
+  if (!response.ok) throw new Error('Failed to load hidden settings tabs');
+  const data = await response.json();
+  return Array.isArray(data.hidden) ? data.hidden : [];
+}
+
+export async function saveHiddenSettingsTabs(hidden: string[]): Promise<string[]> {
+  const response = await authFetch(`/api/settings/hidden-tabs`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hidden }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Failed to save hidden settings tabs');
+  return data.hidden;
+}
+
 // VPS connection settings API
 // Telegram connection & channels API
 export interface TelegramUser {

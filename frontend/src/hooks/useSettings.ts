@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   fetchMappings, createMapping, updateMapping, deleteMapping,
-  fetchCookies, saveCookies,
+  fetchCookies, saveCookies, fetchHiddenSettingsTabs, saveHiddenSettingsTabs,
   getYtdlpVersion, upgradeYtdlp, syncThumbnails, checkFiles, fetchJobSchedules, saveJobSchedule,
   fetchUsers, syncUsers, updateUserRole,
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
@@ -50,6 +50,29 @@ export function useSaveCookies() {
   return useMutation({
     mutationFn: (cookies: string) => saveCookies(cookies),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.cookies() }),
+  });
+}
+
+// --- Settings tabs hidden until unlocked ---
+export function useHiddenSettingsTabs() {
+  return useQuery({ queryKey: qk.hiddenSettingsTabs(), queryFn: fetchHiddenSettingsTabs });
+}
+
+/** Saves the whole list. Optimistic, so a switch flips at once; rolled back
+ *  if the server refuses, and the server's answer wins either way. */
+export function useSaveHiddenSettingsTabs() {
+  const qc = useQueryClient();
+  const key = qk.hiddenSettingsTabs();
+  return useMutation({
+    mutationFn: (hidden: string[]) => saveHiddenSettingsTabs(hidden),
+    onMutate: async (hidden) => {
+      await qc.cancelQueries({ queryKey: key });
+      const previous = qc.getQueryData<string[]>(key);
+      qc.setQueryData(key, hidden);
+      return { previous };
+    },
+    onError: (_e, _v, ctx) => { if (ctx) qc.setQueryData(key, ctx.previous); },
+    onSuccess: (saved) => qc.setQueryData(key, saved),
   });
 }
 

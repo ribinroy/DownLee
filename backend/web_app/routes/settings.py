@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import asyncio
 import posixpath
@@ -49,6 +50,20 @@ def _normalize_netscape_cookies(content: str) -> str:
     return text
 
 
+HIDDEN_TABS_KEY = "hidden_settings_tabs"
+# The ids are the frontend's (SettingsPage TAB_IDS); the server only checks
+# they look like one, so a new tab needs no backend change.
+_TAB_ID = re.compile(r"[a-z][a-z0-9-]{0,31}")
+
+
+def _read_hidden_tabs():
+    try:
+        value = json.loads(get_db().get_setting(HIDDEN_TABS_KEY) or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [t for t in value if isinstance(t, str)] if isinstance(value, list) else []
+
+
 class SettingsRoutesMixin:
     def register_settings_routes(self):
         @self.app.route("/api/settings/cookies", methods=["GET"])
@@ -78,6 +93,31 @@ class SettingsRoutesMixin:
                 return jsonify({"status": "saved"})
             except Exception as e:
                 return jsonify({"error": str(e)}), 500
+
+        # Settings tabs kept out of sight until the secured view is unlocked
+        # (triple-click the header's Live pill). One server-side list, so every
+        # device hides the same tabs. This is concealment, like secured
+        # sources - every route behind a hidden tab still needs the login.
+        @self.app.route("/api/settings/hidden-tabs", methods=["GET"])
+        @token_required
+        def get_hidden_settings_tabs():
+            return jsonify({"hidden": _read_hidden_tabs()})
+
+        @self.app.route("/api/settings/hidden-tabs", methods=["PUT"])
+        @token_required
+        def save_hidden_settings_tabs():
+            hidden = (request.json or {}).get("hidden")
+            if not isinstance(hidden, list) or not all(isinstance(t, str) for t in hidden):
+                return jsonify({"error": "hidden must be a list of tab ids"}), 400
+            clean = []
+            for tab in hidden:
+                tab = tab.strip()
+                if not _TAB_ID.fullmatch(tab):
+                    return jsonify({"error": f"Not a tab id: {tab!r}"}), 400
+                if tab not in clean:
+                    clean.append(tab)
+            get_db().set_setting(HIDDEN_TABS_KEY, json.dumps(clean))
+            return jsonify({"hidden": clean})
 
         # Telegram API credentials (api_id/api_hash from my.telegram.org)
         @self.app.route("/api/settings/telegram/api", methods=["GET"])
