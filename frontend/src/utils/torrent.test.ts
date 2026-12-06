@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { commonRoot } from './torrent';
+import { commonRoot, TORRENT_CLIENTS, torrentClientInfo } from './torrent';
 
 describe('commonRoot', () => {
   it('finds the folder every file shares, whatever the torrent is called', () => {
@@ -15,5 +15,21 @@ describe('commonRoot', () => {
 
   it('does not mistake a shared name prefix for a shared folder', () => {
     expect(commonRoot(['Show/e01.mkv', 'Show Extras/e02.mkv'])).toBeNull();
+  });
+});
+
+describe('TORRENT_CLIENTS', () => {
+  it('lists each client once, in display order', () => {
+    expect(TORRENT_CLIENTS.map(c => c.id)).toEqual(['transmission', 'qbittorrent', 'rtorrent']);
+  });
+
+  it('knows rTorrent has no queue to jump, no renames and no temp folder', () => {
+    const rt = torrentClientInfo('rtorrent');
+    expect([rt.forceStart, rt.rename, rt.tempDir]).toEqual([false, false, false]);
+    expect(torrentClientInfo('qbittorrent').forceStart).toBe(true);
+  });
+
+  it('falls back to the first client for an id it does not know', () => {
+    expect(torrentClientInfo('nope' as never).id).toBe('transmission');
   });
 });

@@ -292,7 +292,7 @@ class TelegramDownloader:
 
     def set_channel_torrent_client(self, chat_id, client):
         """Set (or clear) the torrent client a channel's magnets are sent to.
-        `client` is 'transmission'/'qbittorrent', or None to use the global
+        `client` is one of CLIENTS, or None to use the global
         default. Returns the updated channels or an error dict."""
         from backend.web_app.torrent import CLIENTS
         if client in ('', 'none', None):

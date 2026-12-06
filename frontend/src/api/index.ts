@@ -900,7 +900,7 @@ export async function fetchVpsUsage(refresh = false): Promise<VpsUsage> {
 }
 
 // Torrent client (Transmission on the VPS) API
-export type TorrentClient = 'transmission' | 'qbittorrent';
+export type TorrentClient = 'transmission' | 'qbittorrent' | 'rtorrent';
 
 export interface TorrentClientConfig {
   configured: boolean;
@@ -921,6 +921,7 @@ export interface TorrentClientConfig {
 export interface TorrentConfig {
   transmission: TorrentClientConfig;
   qbittorrent: TorrentClientConfig;
+  rtorrent: TorrentClientConfig;
   telegram_default: TorrentClient | null;
 }
 

@@ -6,6 +6,7 @@ import { fetchMappings, type TorrentClient } from '../api';
 import { qk } from '../api/queryKeys';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 import { formatBytes } from '../utils/format';
+import { TORRENT_CLIENTS } from '../utils/torrent';
 import { useTorrentConfig, useAddTorrent, useAddTorrentFile } from '../hooks/useTorrents';
 import { useVpsFolders } from '../hooks/useVps';
 import { useMappings } from '../hooks/useSettings';
@@ -99,7 +100,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
 
   const torrentClients = useMemo<TorrentClient[]>(() => {
     const c: TorrentClient[] = [];
-    for (const name of ['transmission', 'qbittorrent'] as const) {
+    for (const { id: name } of TORRENT_CLIENTS) {
       const cfg = torrentConfig?.[name];
       if (cfg?.configured && (showSecured || !cfg.hidden)) c.push(name);
     }

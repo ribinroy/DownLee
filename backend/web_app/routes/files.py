@@ -64,9 +64,9 @@ def _configured_roots(seen, include_hidden=False):
         for folder in db.get_vps_watch_folders():
             note(folder.get('folder'), f"VPS {folder.get('path') or ''}".strip(),
                  folder.get('is_secured'))
-        from backend.web_app.torrent import read_torrent_settings
+        from backend.web_app.torrent import CLIENTS, read_torrent_settings
         settings = read_torrent_settings()
-        for client in ('transmission', 'qbittorrent'):
+        for client in CLIENTS:
             note((settings.get(client) or {}).get('local_dir'), client)
     except Exception as e:  # noqa: BLE001 - the sidebar must still render
         print(f"file explorer: could not read configured folders: {e}")

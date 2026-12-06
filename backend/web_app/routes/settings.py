@@ -227,7 +227,7 @@ class SettingsRoutesMixin:
         @token_required
         def telegram_update_channel(chat_id):
             """Set which torrent client this channel's magnets go to.
-            Body: {torrent_client: 'transmission'|'qbittorrent'|null}."""
+            Body: {torrent_client: 'transmission'|'qbittorrent'|'rtorrent'|null}."""
             try:
                 chat_id = int(chat_id)
             except ValueError:

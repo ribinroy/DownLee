@@ -319,6 +319,14 @@ describe('TorrentDetailsModal - per-file DownLee', () => {
 });
 
 describe('TorrentDetailsModal - rename in place', () => {
+  it('rTorrent cannot rename, so no pencils at all', async () => {
+    vi.mocked(api.fetchTorrentDetails).mockResolvedValue(details());
+    renderModal('rtorrent');
+    await screen.findByText('Show S01');
+    expect(screen.queryByRole('button', { name: 'Rename torrent' })).toBeNull();
+    expect(screen.queryAllByRole('button', { name: /^Rename / })).toEqual([]);
+  });
+
   it('renames the torrent on Enter and says what that means on this client', async () => {
     vi.mocked(api.fetchTorrentDetails).mockResolvedValue(details());
     const capture = captureToasts();

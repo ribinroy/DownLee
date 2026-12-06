@@ -21,7 +21,7 @@ vi.mock('../components/Layout', () => ({ useLayoutContext: () => layout }));
 // The torrent panels and the usage strip have their own tests; the stub
 // panel reports a count the way the real one does, so the tab badges can be
 // checked.
-const counts = vi.hoisted(() => ({ transmission: 3, qbittorrent: 0 }));
+const counts = vi.hoisted(() => ({ transmission: 3, qbittorrent: 0, rtorrent: 2 }));
 vi.mock('../components/TorrentStatusPanel', () => ({
   TorrentStatusPanel: ({ client, onCountChange }: { client: api.TorrentClient; onCountChange?: (n: number) => void }) => {
     useEffect(() => { onCountChange?.(counts[client]); }, [client, onCountChange]);
@@ -41,8 +41,9 @@ const group = (over: Partial<api.VpsFolderGroup> = {}): api.VpsFolderGroup => ({
 const clientConfig = (configured: boolean, hidden = false): api.TorrentClientConfig => ({
   configured, url: '', username: '', has_password: false, download_dir: '', incomplete_dir: '', local_dir: '', stop_on_complete: true, auto_pull: false, hidden,
 });
-const torrentConfig = (transmission: api.TorrentClientConfig, qbittorrent: api.TorrentClientConfig): api.TorrentConfig =>
-  ({ transmission, qbittorrent, telegram_default: null });
+const torrentConfig = (transmission: api.TorrentClientConfig, qbittorrent: api.TorrentClientConfig,
+  rtorrent: api.TorrentClientConfig = clientConfig(false)): api.TorrentConfig =>
+  ({ transmission, qbittorrent, rtorrent, telegram_default: null });
 
 function LocationProbe() {
   const loc = useLocation();
@@ -102,6 +103,16 @@ describe('VpsPage - tabs', () => {
     fireEvent.click(screen.getByRole('button', { name: /Files/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/vps/files');
     expect(filesSection()).toBeNull();
+  });
+
+  it('rTorrent gets its own tab and panel when configured', async () => {
+    vi.mocked(api.fetchTorrentConfig).mockResolvedValue(
+      torrentConfig(clientConfig(false), clientConfig(true), clientConfig(true)));
+    renderAt('/vps/rtorrent');
+    expect(await screen.findByTestId('panel-rtorrent')).toBeInTheDocument();
+    await waitFor(() => expect(tabs()).toEqual(['Files (1)', 'qBittorrent', 'rTorrent (2)']));
+    expect(screen.getByTestId('panel-rtorrent').parentElement).not.toHaveClass('hidden');
+    expect(screen.queryByTestId('panel-transmission')).toBeNull();
   });
 
   it('a hidden client falls back to Files, unless secured items are shown', async () => {

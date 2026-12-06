@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { TORRENT_CLIENTS, torrentClientInfo } from '../utils/torrent';
 import { Loader2, AlertCircle, CheckCircle, Check, Plug, FolderPlus, Folder, FolderOpen, Eye, EyeOff, Trash2, Unplug, Server, Magnet, Send, Upload, Download, ChevronDown } from 'lucide-react';
 import {
   browseLocal, fetchVpsFolderDeleteImpact,
@@ -362,34 +363,31 @@ export function VpsSettings({ onChange }: { onChange?: () => void }) {
         </form>
       )}
 
-      {/* Torrent clients (Transmission + qBittorrent) */}
+      {/* Torrent clients (Transmission, qBittorrent, rTorrent) */}
       <div className="mt-6 pt-5 border-t border-slate-700/60">
         <div className="mb-3">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
             <Magnet className="w-4 h-4 text-purple-400" /> Torrent Clients
           </h3>
           <p className="text-xs text-slate-400">
-            Configure either or both. Paste a magnet on the downloads page and pick the client to send it to.
+            Configure any or all of them. Paste a magnet on the downloads page and pick the client to send it to.
           </p>
         </div>
 
         <div className="space-y-4">
-          <TorrentClientCard
-            client="transmission"
-            label="Transmission"
-            data={torrentConfig?.transmission}
-            canBrowse={canBrowse}
-          />
-          <TorrentClientCard
-            client="qbittorrent"
-            label="qBittorrent"
-            data={torrentConfig?.qbittorrent}
-            canBrowse={canBrowse}
-          />
+          {TORRENT_CLIENTS.map(tc => (
+            <TorrentClientCard
+              key={tc.id}
+              client={tc.id}
+              label={tc.label}
+              data={torrentConfig?.[tc.id]}
+              canBrowse={canBrowse}
+            />
+          ))}
         </div>
 
         {/* Fallback client for Telegram magnets (per-channel overrides live in Settings → Telegram) */}
-        {(torrentConfig?.transmission?.configured || torrentConfig?.qbittorrent?.configured) && (
+        {TORRENT_CLIENTS.some(tc => torrentConfig?.[tc.id]?.configured) && (
           <div className="mt-4 flex flex-wrap items-center gap-2">
             <Send className="w-4 h-4 text-cyan-400 shrink-0" />
             <label className="text-sm text-slate-300">Fallback client for Telegram magnets</label>
@@ -400,8 +398,9 @@ export function VpsSettings({ onChange }: { onChange?: () => void }) {
               className="bg-slate-700/50 border border-slate-600 rounded-lg py-1.5 px-2 text-sm text-white focus:outline-none focus:border-cyan-500 transition-colors disabled:opacity-50"
             >
               <option value="">None</option>
-              {torrentConfig?.transmission?.configured && <option value="transmission">Transmission</option>}
-              {torrentConfig?.qbittorrent?.configured && <option value="qbittorrent">qBittorrent</option>}
+              {TORRENT_CLIENTS.filter(tc => torrentConfig?.[tc.id]?.configured).map(tc => (
+                <option key={tc.id} value={tc.id}>{tc.label}</option>
+              ))}
             </select>
             {savingTgDefault && <Loader2 className="w-4 h-4 animate-spin text-slate-400" />}
             <p className="w-full text-xs text-slate-500">
@@ -605,7 +604,7 @@ function TorrentClientCard({
   const removing = removeMut.isPending;
   const configured = !!data?.configured;
   const hasPassword = !!data?.has_password;
-  const isTransmission = client === 'transmission';
+  const info = torrentClientInfo(client);
 
   // Hydrate the form whenever the saved config (re)loads.
   useEffect(() => {
@@ -730,20 +729,16 @@ function TorrentClientCard({
       {open && (
       <div className="space-y-3">
         <div>
-          <label className="block text-sm text-slate-400 mb-1">{isTransmission ? 'Web/RPC URL' : 'WebUI URL'}</label>
+          <label className="block text-sm text-slate-400 mb-1">{info.urlLabel}</label>
           <input
             type="text"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder={isTransmission
-              ? 'e.g., https://your-box.seedhost.eu/user/transmission/web/'
-              : 'e.g., https://your-box.seedhost.eu/qbittorrent/'}
+            placeholder={info.urlPlaceholder}
             className="w-full bg-slate-700/50 border border-slate-600 rounded-lg py-2 px-3 text-white placeholder-slate-400 focus:outline-none focus:border-purple-500 transition-colors"
           />
           <p className="text-xs text-slate-500 mt-1">
-            {isTransmission
-              ? 'The Transmission web UI URL works — it is normalized to the RPC endpoint on save.'
-              : 'The base qBittorrent WebUI URL.'}
+            {info.urlHelp}
           </p>
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -775,7 +770,8 @@ function TorrentClientCard({
           'e.g., /home/user/downloads (leave blank for the client default)',
           'Remote path where completed torrents land when no folder is chosen for a magnet.')}
 
-        {folderField('incomplete_dir', incompleteDir, setIncompleteDir,
+        {/* rTorrent writes straight into the destination - there is no temp folder to set */}
+        {info.tempDir && folderField('incomplete_dir', incompleteDir, setIncompleteDir,
           'Temp (incomplete) folder',
           'e.g., /home/user/downloads/.incomplete (leave blank to disable)',
           'Active torrents download here, then move to the destination folder when complete.')}

@@ -541,3 +541,34 @@ def test_a_full_save_carries_auto_pull_over(client, db, configured):
 def test_auto_pull_refuses_bad_clients(client, db, auth, body, status):
     res = client.post('/api/settings/torrent/auto-pull', headers=auth, json=body)
     assert res.status_code == status
+
+
+# --- rTorrent ------------------------------------------------------------------
+
+def test_rtorrent_saves_alongside_the_others(client, db, configured):
+    res = client.post('/api/settings/torrent', headers=configured,
+                      json={'client': 'rtorrent', 'url': 'https://box/u/rutorrent/',
+                            'username': 'u', 'password': 'pw', 'download_dir': '/dl'})
+    assert res.status_code == 200
+    body = client.get('/api/settings/torrent', headers=configured).get_json()
+    assert body['rtorrent']['configured'] is True
+    assert body['rtorrent']['url'] == 'https://box/u/rutorrent/plugins/rpc/rpc.php'
+    assert body['transmission']['configured'] and body['qbittorrent']['configured']
+
+
+def test_rtorrent_alone_becomes_the_telegram_default(client, db, auth):
+    client.post('/api/settings/torrent', headers=auth,
+                json={'client': 'rtorrent', 'url': 'https://box/RPC2', 'username': 'u'})
+    body = client.get('/api/settings/torrent', headers=auth).get_json()
+    assert body['telegram_default'] == 'rtorrent'
+
+
+def test_rtorrent_rename_is_a_clear_refusal(client, db, auth, monkeypatch):
+    from backend.web_app import rtorrent as rt
+    client.post('/api/settings/torrent', headers=auth,
+                json={'client': 'rtorrent', 'url': 'https://box/RPC2', 'username': 'u'})
+    monkeypatch.setattr(rt, '_proxy', lambda cfg: (_ for _ in ()).throw(AssertionError('no network')))
+    res = client.post('/api/torrent/rename', headers=auth,
+                      json={'client': 'rtorrent', 'hash': 'ab', 'name': 'x'})
+    assert res.status_code in (400, 502)
+    assert "can't rename" in res.get_json()['error']

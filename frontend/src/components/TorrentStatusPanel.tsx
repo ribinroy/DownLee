@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { type TorrentStatus, type TorrentClient, type TorrentActionName } from '../api';
 import { formatBytes, formatTime } from '../utils/format';
+import { torrentClientInfo } from '../utils/torrent';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Tooltip } from './Tooltip';
 import { ROUTES } from '../routes';
@@ -76,6 +77,8 @@ export function TorrentStatusPanel({ client, onCountChange }: { client: TorrentC
   // Live transfer progress (WebSocket-backed) for torrents already pulled to DownLee.
   const { downloads, onRetry } = useLayoutContext();
   const listQuery = useTorrentList(client);
+  // rTorrent has no download queue, so nothing to force ahead of
+  const canForce = torrentClientInfo(client).forceStart;
   const actionMut = useTorrentAction();
   const downloadFile = useDownloadVpsFile();
 
@@ -307,14 +310,14 @@ export function TorrentStatusPanel({ client, onCountChange }: { client: TorrentC
             >
               <Play className="w-4 h-4" /> <span className="hidden sm:inline">Resume</span>
             </button>
-            <button
+            {canForce && <button
               onClick={() => runBulkAction('force-start')}
               disabled={bulkBusy}
               title="Force start selected - jump the client's download queue"
               className="flex items-center gap-1.5 py-2 px-2.5 rounded-lg text-sm bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 transition-colors disabled:opacity-50"
             >
               <Zap className="w-4 h-4" /> <span className="hidden sm:inline">Force start</span>
-            </button>
+            </button>}
             <button
               onClick={() => runBulkAction('stop')}
               disabled={bulkBusy}
@@ -438,7 +441,7 @@ export function TorrentStatusPanel({ client, onCountChange }: { client: TorrentC
           </button>
           {/* Force start: only worth offering while the torrent still has
               data to fetch - on a finished one it would just force seeding. */}
-          {!done && (
+          {!done && canForce && (
             <button
               // Already forced? The same button turns it back off - a
               // plain start is exactly what clears the flag.

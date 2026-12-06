@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Loader2, CheckCircle, Send, LogOut, Plus, Trash2, Radio, Search, RefreshCw, KeyRound } from 'lucide-react';
 import { fetchTelegramDialogs } from '../api';
+import { TORRENT_CLIENTS } from '../utils/torrent';
 import type { TelegramChannel, TelegramDialog, TorrentClient } from '../api';
 import {
   useTelegramStatus, useTelegramApiConfig,
@@ -540,9 +541,8 @@ export function TelegramSettings() {
           ) : (
             <ul className="space-y-2 mb-4">
               {channels.map(c => {
-                const transmissionOn = !!torrentConfig?.transmission?.configured;
-                const qbittorrentOn = !!torrentConfig?.qbittorrent?.configured;
-                const anyClient = transmissionOn || qbittorrentOn;
+                const configuredClients = TORRENT_CLIENTS.filter(tc => torrentConfig?.[tc.id]?.configured);
+                const anyClient = configuredClients.length > 0;
                 return (
                   <li key={c.id} className="flex items-center justify-between gap-2 bg-slate-800/50 rounded-lg px-3 py-2">
                     <div className="min-w-0">
@@ -558,8 +558,7 @@ export function TelegramSettings() {
                           className="bg-slate-700/50 border border-slate-600 rounded-lg py-1 px-1.5 text-xs text-white focus:outline-none focus:border-cyan-500 transition-colors max-w-[130px]"
                         >
                           <option value="">Default magnet client</option>
-                          {transmissionOn && <option value="transmission">Transmission</option>}
-                          {qbittorrentOn && <option value="qbittorrent">qBittorrent</option>}
+                          {configuredClients.map(tc => <option key={tc.id} value={tc.id}>{tc.label}</option>)}
                         </select>
                       )}
                       <button
