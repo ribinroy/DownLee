@@ -1,11 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
-  useJobSchedules, useCheckFiles,
+  useJobSchedules, useCheckFiles, useHiddenSettingsTabs,
 } from '../hooks/useSettings';
+import { SettingsVisibility } from '../components/SettingsVisibility';
+import { isSettingsTabVisible, VISIBILITY_TAB } from '../utils/settingsTabs';
 import { JobSchedule } from '../components/JobSchedule';
 import { useUpdatePassword } from '../hooks/useMisc';
 import { VpsSettings } from '../components/VpsSettings';
@@ -23,11 +25,13 @@ import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr';
-const TAB_IDS: TabType[] = ['password', 'sources', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network'];
+type TabType = 'password' | 'sources' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'sources', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', VISIBILITY_TAB];
 
 export function SettingsPage() {
-  const { refreshDownloads } = useLayoutContext();
+  const { refreshDownloads, showSecured } = useLayoutContext();
+  const hiddenTabsQuery = useHiddenSettingsTabs();
+  const hiddenTabs = hiddenTabsQuery.data;
   const { tab } = useParams<{ tab?: string }>();
   const navigate = useNavigate();
   const isValidTab = (t?: string): t is TabType => !!t && (TAB_IDS as string[]).includes(t);
@@ -183,9 +187,23 @@ export function SettingsPage() {
     { id: 'vr', label: 'VR headset', description: 'HereSphere & DeoVR library feed', icon: Glasses, show: true },
     { id: 'jobs', label: 'Jobs', description: 'Maintenance & tools', icon: Wrench, show: true },
     { id: 'network', label: 'Network', description: 'Speed test to this device', icon: Gauge, show: true },
+    { id: VISIBILITY_TAB, label: 'Visibility', description: 'Tabs hidden until unlocked', icon: EyeOff, show: true },
   ];
-  const visibleTabs = tabs.filter(t => t.show);
+  // Locked and the hidden list not in yet: show no tab at all rather than
+  // flash the hidden ones for a moment.
+  const hiddenPending = !showSecured && hiddenTabs === undefined && hiddenTabsQuery.isPending;
+  const visibleTabs = hiddenPending ? [] : tabs.filter(t => t.show && isSettingsTabVisible(t.id, hiddenTabs ?? [], showSecured));
   const activeTabMeta = visibleTabs.find(t => t.id === activeTab) ?? visibleTabs[0];
+  const activeVisible = visibleTabs.some(t => t.id === activeTab);
+  const shownTab = activeVisible ? activeTab : null;
+
+  // A hidden tab's URL (a bookmark, or locking while on it) falls back to the
+  // first tab still shown.
+  useEffect(() => {
+    if (hiddenPending || activeVisible || !visibleTabs.length) return;
+    navigate(settingsTab(visibleTabs[0].id), { replace: true });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hiddenPending, activeVisible, visibleTabs[0]?.id]);
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 w-full">
@@ -237,7 +255,7 @@ export function SettingsPage() {
 
         {/* Content */}
         <div className="flex-1 min-w-0 bg-slate-800/50 border border-slate-700 rounded-xl p-4 sm:p-6">
-          {activeTab !== 'vps' && (
+          {shownTab && activeTabMeta && shownTab !== 'vps' && (
             <div className="hidden md:flex items-center gap-2 mb-5 pb-4 border-b border-slate-700/60">
               <activeTabMeta.icon className="w-5 h-5 text-cyan-400" />
               <div>
@@ -246,7 +264,12 @@ export function SettingsPage() {
               </div>
             </div>
           )}
-        {activeTab === 'password' && (
+        {!shownTab && (
+          hiddenPending
+            ? <div className="flex items-center gap-2 text-slate-400 text-sm"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>
+            : !visibleTabs.length && <p className="text-sm text-slate-400">No settings to show.</p>
+        )}
+        {shownTab === 'password' && (
           <>
             <form onSubmit={handlePasswordSubmit} className="space-y-3">
               <div>
@@ -302,11 +325,11 @@ export function SettingsPage() {
           </>
         )}
 
-        {activeTab === 'sources' && <SourcesSettings onChange={refreshDownloads} />}
+        {shownTab === 'sources' && <SourcesSettings onChange={refreshDownloads} />}
 
-        {activeTab === 'renaming' && <RenameRulesSettings />}
+        {shownTab === 'renaming' && <RenameRulesSettings />}
 
-        {activeTab === 'cookies' && (
+        {shownTab === 'cookies' && (
           <>
             <div className="text-sm text-slate-400 mb-4 space-y-2">
               <p>
@@ -350,19 +373,23 @@ export function SettingsPage() {
           </>
         )}
 
-        {activeTab === 'telegram' && <TelegramSettings />}
+        {shownTab === 'telegram' && <TelegramSettings />}
 
-        {activeTab === 'queries' && <QueriesSettings />}
+        {shownTab === 'queries' && <QueriesSettings />}
 
-        {activeTab === 'users' && <UsersSettings />}
+        {shownTab === 'users' && <UsersSettings />}
 
-        {activeTab === 'vps' && <VpsSettings onChange={refreshDownloads} />}
+        {shownTab === 'vps' && <VpsSettings onChange={refreshDownloads} />}
 
-        {activeTab === 'network' && <SpeedTestSettings />}
+        {shownTab === 'network' && <SpeedTestSettings />}
 
-        {activeTab === 'vr' && <VrSettings />}
+        {shownTab === 'vr' && <VrSettings />}
 
-        {activeTab === 'jobs' && (
+        {shownTab === VISIBILITY_TAB && (
+          <SettingsVisibility tabs={tabs.filter(t => t.id !== VISIBILITY_TAB)} />
+        )}
+
+        {shownTab === 'jobs' && (
           <>
             <p className="text-sm text-slate-400 mb-4">
               Maintenance jobs and tools.

@@ -11,9 +11,10 @@ vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
   fetchCookies: vi.fn(), saveCookies: vi.fn(), getYtdlpVersion: vi.fn(), upgradeYtdlp: vi.fn(), syncThumbnails: vi.fn(),
   checkFiles: vi.fn(), fetchJobSchedules: vi.fn(), updatePassword: vi.fn(), clearToken: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), saveHiddenSettingsTabs: vi.fn(),
 }));
 
-const layout = vi.hoisted(() => ({ refreshDownloads: vi.fn() }));
+const layout = vi.hoisted(() => ({ refreshDownloads: vi.fn(), showSecured: true }));
 vi.mock('../components/Layout', () => ({ useLayoutContext: () => layout }));
 
 // Every tab's panel is its own component with its own tests; here each is a
@@ -58,6 +59,8 @@ const passwordFields = () => document.querySelectorAll<HTMLInputElement>('form i
 
 beforeEach(() => {
   vi.resetAllMocks();
+  layout.showSecured = true;
+  vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
   vi.mocked(api.fetchCookies).mockResolvedValue('# cookies');
   vi.mocked(api.getYtdlpVersion).mockResolvedValue({ version: '2026.01.01' });
   vi.mocked(api.fetchJobSchedules).mockResolvedValue({ tz: 'Europe/Berlin', schedules: {
@@ -278,5 +281,57 @@ describe('SettingsPage - jobs', () => {
     await waitFor(() => expect(capture.titles()).toContain('File check failed'));
     expect(capture.toasts.at(-1)?.message).toBe('disk unreadable');
     capture.stop();
+  });
+});
+
+describe('SettingsPage - hidden tabs', () => {
+  it('while locked, leaves hidden tabs and the Visibility tab out of the sidebar', async () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps', 'cookies']);
+    renderAt('/settings/password');
+    await waitFor(() => expect(nav().queryAllByRole('button').length).toBeGreaterThan(0));
+    const labels = nav().getAllByRole('button').map(b => b.textContent);
+    expect(labels.some(l => l?.includes('Password'))).toBe(true);
+    expect(labels.some(l => l?.includes('VPS Connection'))).toBe(false);
+    expect(labels.some(l => l?.includes('Cookies'))).toBe(false);
+    expect(labels.some(l => l?.includes('Visibility'))).toBe(false);
+  });
+
+  it("sends a hidden tab's URL to the first tab still shown, never drawing its panel", async () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps', 'password']);
+    renderAt('/settings/vps');
+    expect(screen.queryByTestId('panel-vps')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/sources'));
+    expect(screen.getByTestId('panel-sources')).toBeInTheDocument();
+    expect(screen.queryByTestId('panel-vps')).toBeNull();
+  });
+
+  it('shows no tab at all while locked and the hidden list is still loading', () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockReturnValue(new Promise(() => {}));
+    renderAt('/settings/vps');
+    expect(nav().queryAllByRole('button')).toHaveLength(0);
+    expect(screen.queryByTestId('panel-vps')).toBeNull();
+    expect(screen.getByText('Loading…')).toBeInTheDocument();
+  });
+
+  it('unlocked, shows hidden tabs and the Visibility tab, which lists every other tab', async () => {
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps']);
+    renderAt('/settings/visibility');
+    expect(current()).toContain('Visibility');
+    expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
+    const switches = await screen.findAllByRole('switch');
+    expect(switches).toHaveLength(11);
+    expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
+  });
+
+  it('says so when every tab is hidden', async () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
+      ['password', 'sources', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network']);
+    renderAt('/settings');
+    expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });
 });

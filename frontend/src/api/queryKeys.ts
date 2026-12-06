@@ -21,6 +21,7 @@ export const qk = {
     ['analytics', days, groupBy, includeDeleted] as const,
   mappings: () => ['mappings'] as const,
   cookies: () => ['cookies'] as const,
+  hiddenSettingsTabs: () => ['settings', 'hidden-tabs'] as const,
   ytdlpVersion: () => ['ytdlp', 'version'] as const,
   jobSchedules: () => ['jobs', 'schedules'] as const,
   users: () => ['users'] as const,
