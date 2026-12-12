@@ -4,7 +4,7 @@ import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, Termina
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
-  useJobSchedules, useCheckFiles, useHiddenSettingsTabs,
+  useJobSchedules, useCheckFiles, useThemeSync, useHiddenSettingsTabs,
 } from '../hooks/useSettings';
 import { SettingsVisibility } from '../components/SettingsVisibility';
 import { isSettingsTabVisible, VISIBILITY_TAB } from '../utils/settingsTabs';
@@ -81,6 +81,20 @@ export function SettingsPage() {
   const [syncError, setSyncError] = useState<string | null>(null);
   useErrorToast(syncError, 'Thumbnail sync failed');
   const syncRunning = syncMut.isPending;
+  const themeSyncMut = useThemeSync();
+  useErrorToast(themeSyncMut.error, 'Theme sync failed');
+  const handleThemeSync = () => themeSyncMut.mutate(undefined, {
+    onSuccess: r => notify({
+      type: 'success',
+      title: 'Themes synced',
+      message: [
+        `${r.folders} folder${r.folders === 1 ? '' : 's'}`,
+        r.themes_removed ? `${r.themes_removed} themes of deleted movies removed` : '',
+        r.moved ? `${r.moved} movies moved` : '',
+        r.themes_queued ? `${r.themes_queued} themes queued` : '',
+      ].filter(Boolean).join(' · ') + (r.themes_removed || r.moved || r.themes_queued ? '' : ' · nothing to do'),
+    }),
+  });
   const checkFilesMut = useCheckFiles();
   const handleCheckFiles = () => checkFilesMut.mutate(undefined, {
     onSuccess: r => {
@@ -179,7 +193,7 @@ export function SettingsPage() {
   const tabs: { id: TabType; label: string; description: string; icon: typeof Key; show: boolean }[] = [
     { id: 'password', label: 'Password', description: 'Change your account password', icon: Key, show: true },
     { id: 'sources', label: 'Sources', description: 'Per-source folders & defaults', icon: Globe, show: true },
-    { id: 'folders', label: 'Folders', description: 'Movie folders & theme songs', icon: Clapperboard, show: true },
+    { id: 'folders', label: 'Movies & themes', description: 'Movie folders & theme songs', icon: Clapperboard, show: true },
     { id: 'renaming', label: 'Renaming', description: 'Rewrite filenames before download', icon: Wand2, show: true },
     { id: 'cookies', label: 'Cookies', description: 'yt-dlp browser cookies', icon: Cookie, show: true },
     { id: 'telegram', label: 'Telegram', description: 'Account login & monitored channels', icon: Send, show: true },
@@ -538,6 +552,29 @@ export function SettingsPage() {
               <JobSchedule
                 jobId="check_files"
                 schedule={schedulesQuery.data?.schedules.check_files}
+                tz={schedulesQuery.data?.tz ?? null}
+              />
+            </div>
+
+            {/* Movie themes */}
+            <div className="bg-slate-700/30 rounded-lg p-4">
+              <div>
+                <h3 className="text-white font-medium text-sm">Sync Movie Themes</h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  In every movie folder library: delete theme.mp3 where the movie was deleted (and the
+                  folder, once empty), then fetch the missing themes.
+                </p>
+              </div>
+              <button
+                onClick={handleThemeSync}
+                disabled={themeSyncMut.isPending}
+                className="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-medium py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-3"
+              >
+                {themeSyncMut.isPending ? (<><Loader2 className="w-4 h-4 animate-spin" />Syncing...</>) : 'Run Theme Sync'}
+              </button>
+              <JobSchedule
+                jobId="theme_sync"
+                schedule={schedulesQuery.data?.schedules.theme_sync}
                 tz={schedulesQuery.data?.tz ?? null}
               />
             </div>

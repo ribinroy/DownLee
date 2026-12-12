@@ -1457,6 +1457,23 @@ export interface CheckFilesResult {
   error?: string;
 }
 
+export interface ThemeSyncResult {
+  folders: number;
+  themes_removed: number;
+  folders_removed: number;
+  moved: number;
+  themes_queued: number;
+  error?: string;
+}
+
+/** The theme sync job, now: themes of deleted movies removed, missing ones queued. */
+export async function runThemeSync(): Promise<ThemeSyncResult> {
+  const response = await authFetch(`/api/jobs/theme-sync`, { method: 'POST' });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `Theme sync failed (${response.status})`);
+  return body;
+}
+
 export async function checkFiles(): Promise<CheckFilesResult> {
   const response = await authFetch(`/api/jobs/check-files`, { method: 'POST' });
   if (response.status === 401) {

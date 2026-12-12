@@ -1074,3 +1074,68 @@ def test_running_fetches_lead_the_history_and_a_restart_ends_them(db, tmp_path):
     again = database.DatabaseManager(f'sqlite:///{tmp_path / "t.db"}')
     row = [r for r in again.get_theme_downloads()['items'] if r['id'] == old_run['id']][0]
     assert row['status'] == 'cancelled' and row['error'] == 'Interrupted by a restart' and row['finished_at']
+
+
+def test_a_hidden_torrent_clients_folder_is_secured(client, auth, db, tmp_path):
+    base, to6 = tmp_path / 'base', tmp_path / 'To6'
+    base.mkdir(); to6.mkdir()
+    db.set_setting('torrent_config', json.dumps({
+        'qbittorrent': {'url': 'http://q', 'local_dir': str(base), 'hidden': True},
+        'transmission': {'url': 'http://t', 'local_dir': str(to6), 'hidden': False}}))
+    shown = {f['path']: f for f in client.get('/api/settings/folders', headers=auth).get_json()['folders']}
+    assert str(base) not in shown and shown[str(to6)]['sources'] == ['transmission']
+    unlocked = {f['path']: f for f in
+                client.get('/api/settings/folders?include_hidden=1', headers=auth).get_json()['folders']}
+    assert unlocked[str(base)]['sources'] == ['qbittorrent']
+
+
+# --- the daily theme sync ---------------------------------------------------
+
+def test_a_theme_whose_movie_was_deleted_goes_and_its_empty_folder_too(lib, db):
+    gone, kept, extras, arriving, active = (lib / n for n in ('Gone', 'Kept', 'Extras', 'Arriving', 'Active'))
+    for d in (gone, kept, extras, arriving, active):
+        d.mkdir()
+        (d / 'theme.mp3').write_bytes(b'm')
+    (kept / 'Kept.mkv').write_bytes(b'v')
+    (extras / 'poster.jpg').write_bytes(b'p')                 # movie gone, other files stay
+    (arriving / 'Arriving.mp4.part').write_bytes(b'v')        # still downloading
+    active_path = {str(active / 'Active.mkv')}
+    out = mf.remove_orphan_themes(lib, active=active_path)
+    assert out == {'themes_removed': [str(extras), str(gone)], 'folders_removed': [str(gone)]}
+    assert not gone.exists() and (extras / 'poster.jpg').exists() and not (extras / 'theme.mp3').exists()
+    for d in (kept, arriving, active):
+        assert (d / 'theme.mp3').exists()
+    assert mf.remove_orphan_themes(lib / 'nope') == {'themes_removed': [], 'folders_removed': []}
+
+
+def test_resync_all_cleans_then_fills_every_movie_library(tmp_path, db, movie_worker):
+    a, b, off = tmp_path / 'A', tmp_path / 'B', tmp_path / 'Off'
+    for f in (a, b, off):
+        f.mkdir()
+    mf.set_options(a, movie_folders=True, theme_song=True)                      # themes only
+    mf.set_options(b, movie_folders=True, theme_song=True, include_existing=True)
+    (a / 'Dead').mkdir(); (a / 'Dead' / 'theme.mp3').write_bytes(b'm')
+    (a / 'Live (2001)').mkdir(); (a / 'Live (2001)' / 'Live.mkv').write_bytes(b'v')
+    (b / 'Loose.mkv').write_bytes(b'v'); old(b / 'Loose.mkv')
+    (off / 'Dead').mkdir(); (off / 'Dead' / 'theme.mp3').write_bytes(b'm')     # no options: untouched
+    stats = mf.resync_all()
+    assert stats == {'folders': 2, 'themes_removed': 1, 'folders_removed': 1, 'moved': 1, 'themes_queued': 2}
+    assert not (a / 'Dead').exists() and (off / 'Dead' / 'theme.mp3').exists()
+    assert (b / 'Loose' / 'Loose.mkv').exists()
+    assert sorted(k[1] for k in movie_worker.keys() if k[0] == 'theme') == [str(a / 'Live (2001)'), str(b / 'Loose')]
+
+
+def test_the_theme_sync_job_is_on_daily_by_default_and_has_a_route(client, auth, db, monkeypatch):
+    from backend import jobs
+    sched = jobs.read_schedules()['theme_sync']
+    assert sched['enabled'] is True and sched['time'] == '04:00' and sched['days'] == jobs.ALL_DAYS
+    assert jobs.read_schedules()['check_files']['enabled'] is False          # others stay off
+    jobs.save_schedule('theme_sync', enabled=False)
+    assert jobs.read_schedules()['theme_sync']['enabled'] is False           # a choice sticks
+    monkeypatch.setattr(mf, 'resync_all', lambda: {'folders': 2, 'themes_removed': 3, 'folders_removed': 1,
+                                                   'moved': 0, 'themes_queued': 4})
+    body = client.post('/api/jobs/theme-sync', headers=auth).get_json()
+    assert body['themes_removed'] == 3
+    summary = jobs.read_schedules()['theme_sync']['last_summary']
+    assert summary == '2 folders, 3 themes of deleted movies removed, 1 empty folders removed, 4 themes queued'
+    assert jobs._summarize_theme_sync({'folders': 1}) == '1 folder; nothing to do'

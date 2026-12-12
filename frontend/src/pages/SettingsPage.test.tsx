@@ -99,7 +99,7 @@ describe('SettingsPage - tab routing', () => {
       expect(current()).toContain(label);
     };
     expectTab('Sources', 'sources', 'panel-sources');
-    expectTab('Folders', 'folders', 'panel-folders');
+    expectTab('Movies & themes', 'folders', 'panel-folders');
     expectTab('Renaming', 'renaming', 'panel-renaming');
     expectTab('Telegram', 'telegram', 'panel-telegram');
     expectTab('Queries', 'queries', 'panel-queries');

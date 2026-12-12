@@ -250,3 +250,16 @@ def test_thumb_status_skips_remote_paths(client, auth, monkeypatch):
     assert res.status_code == 200 and seen == ['/a.mp4']
     assert client.post('/api/files/thumb/status', headers=auth,
                        json={'paths': 'x'}).status_code == 400
+
+
+def test_a_hidden_torrent_clients_folder_stays_out_of_the_sidebar(client, db, auth, tmp_path):
+    import json
+    base, to6 = tmp_path / 'base', tmp_path / 'To6'
+    base.mkdir(); to6.mkdir()
+    db.set_setting('torrent_config', json.dumps({
+        'qbittorrent': {'url': 'http://q', 'local_dir': str(base), 'hidden': True},
+        'transmission': {'url': 'http://t', 'local_dir': str(to6)}}))
+    paths = lambda q='': {r['path'] for r in client.get(f'/api/files/roots{q}', headers=auth).get_json()['roots']
+                          if r['group'] == 'configured'}
+    assert str(to6) in paths() and str(base) not in paths()
+    assert str(base) in paths('?include_hidden=true')

@@ -7,7 +7,7 @@ import { FolderSettings } from './FolderSettings';
 
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
-  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(), syncThemes: vi.fn(),
+  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(), syncThemes: vi.fn(), browseLocal: vi.fn(),
 }));
 vi.mock('./Layout', () => ({ useLayoutContext: () => ({ showSecured: false }) }));
 vi.mock('./FolderActivity', () => ({ FolderActivity: () => <div data-testid="activity" /> }));
@@ -27,6 +27,22 @@ beforeEach(() => {
 });
 
 describe('FolderSettings', () => {
+  it('any folder can be added with the folder picker; it starts with movie folders on', async () => {
+    const toasts = captureToasts();
+    vi.mocked(api.browseLocal).mockResolvedValue({
+      path: '/mnt', parent: '/', entries: [{ name: 'Films', path: '/mnt/Films', is_dir: true }],
+    } as unknown as Awaited<ReturnType<typeof api.browseLocal>>);
+    renderWithClient(<FolderSettings />, { router: true });
+    fireEvent.click(await screen.findByRole('button', { name: /Add a folder/ }));
+    expect(await screen.findByText('Add a movie folder')).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: 'Films' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+    await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/Films', { movie_folders: true }));
+    await waitFor(() => expect(toasts.titles()).toContain('Folder added'));
+    toasts.stop();
+  });
+
+
   it('Sync themes fetches the missing ones of a folder with themes on', async () => {
     const toasts = captureToasts();
     vi.mocked(api.syncThemes).mockResolvedValueOnce({ themes: ['/mnt/To6/A', '/mnt/To6/B'], started: 2, current: null, queued: [], recent: [] })
@@ -58,7 +74,7 @@ describe('FolderSettings', () => {
     renderWithClient(<FolderSettings />, { router: true });
     expect(await screen.findByText('/mnt/To6')).toBeInTheDocument();
     expect(screen.getByText('vps, transmission')).toBeInTheDocument();
-    expect(screen.getByText(/Nothing points here any more · folder not found/)).toBeInTheDocument();
+    expect(screen.getByText(/Added by hand · folder not found/)).toBeInTheDocument();
     const [movie, theme, existing, baseMovie, baseTheme] = switches();
     expect(movie).toHaveAttribute('aria-checked', 'true');
     expect(theme).toHaveAttribute('aria-checked', 'true');

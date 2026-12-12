@@ -207,6 +207,21 @@ def _summarize_check_files(stats):
     return f"{head}; {', '.join(changes)}" if changes else f"{head}; no changes"
 
 
+def run_theme_sync():
+    from backend import movie_folders
+    return movie_folders.resync_all()
+
+
+def _summarize_theme_sync(stats):
+    parts = [f"{stats.get('folders', 0)} folder{'' if stats.get('folders') == 1 else 's'}"]
+    for key, label in (('themes_removed', 'themes of deleted movies removed'),
+                       ('folders_removed', 'empty folders removed'),
+                       ('moved', 'movies moved into folders'), ('themes_queued', 'themes queued')):
+        if stats.get(key):
+            parts.append(f"{stats[key]} {label}")
+    return ', '.join(parts) if len(parts) > 1 else f"{parts[0]}; nothing to do"
+
+
 def _summarize_sync(stats):
     parts = []
     for key, label in (('generated', 'generated'), ('orphan_deleted', 'orphans removed'),
@@ -239,6 +254,13 @@ JOBS = {
         'run': run_check_files,
         'summarize': _summarize_check_files,
     },
+    # On out of the box: daily, like a media server's own library scan
+    'theme_sync': {
+        'label': 'Sync movie themes',
+        'run': run_theme_sync,
+        'summarize': _summarize_theme_sync,
+        'default': {'enabled': True, 'time': '04:00'},
+    },
 }
 
 
@@ -262,9 +284,10 @@ def read_schedules():
     schedules = {}
     for job_id in JOBS:
         entry = stored.get(job_id) or {}
+        default = JOBS[job_id].get('default') or {}
         schedules[job_id] = {
-            'enabled': bool(entry.get('enabled')),
-            'time': entry.get('time') or '03:00',
+            'enabled': bool(entry.get('enabled', default.get('enabled', False))),
+            'time': entry.get('time') or default.get('time') or '03:00',
             'days': entry.get('days') if isinstance(entry.get('days'), list) else ALL_DAYS,
             'last_run': entry.get('last_run'),
             'last_status': entry.get('last_status'),

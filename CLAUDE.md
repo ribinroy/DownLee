@@ -130,7 +130,7 @@ Main Thread
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
-|        |- FolderSettings.tsx      # Settings → Folders: movie folders / theme song / existing files per destination
+|        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
@@ -448,6 +448,7 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 ### Settings
 - `GET/POST /api/settings/cookies` - yt-dlp cookies
 - `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, and prune the file explorer's thumbnail cache
+- `POST /api/jobs/theme-sync` - Movie folders: drop theme.mp3 of deleted movies (and empty folders), queue missing themes (job `theme_sync`, daily by default; see *Movie folders & theme songs*)
 - `POST /api/jobs/check-files` - Look on disk for every finished download's file/folder (`local_copy_exists`) and set `file_deleted` to match, both ways -> `{checked, present, missing, marked_missing, restored}` (job `check_files`, schedulable)
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
 - `GET /api/jobs/schedules` - Every job with its schedule, last outcome and next fire time (plus the server's `tz`)
@@ -1152,7 +1153,7 @@ simple.
 
 ## Movie folders & theme songs
 
-Settings → **Folders**. Options are kept **per destination folder** (one
+Settings → **Movies & themes** (tab id `folders`). Options are kept **per destination folder** (one
 `folder_options` setting: `{"/mnt/newhdd/To6": {movie_folders, theme_song,
 include_existing}}`, exact folder, normalised), not per source - several
 sources (a mapping, watched folders, a torrent client's `local_dir`) can point
@@ -1286,6 +1287,25 @@ is the transport.
   `/usr/local/bin`, `/usr/bin`, `/bin`, `/snap/bin`) gives
   `--js-runtimes node:<path> --ffmpeg-location <path>`; every yt-dlp call
   (theme fetch and search, URL check, URL download) passes it.
+- **Which folders are listed**: every destination a source writes to -
+  source mappings, VPS watched folders' local folder, each torrent
+  client's `local_dir` (`configured_destinations()`) - plus any folder that
+  has options. Secured sources, secured watched folders **and hidden
+  torrent clients** count as secured: left out until the secured view is
+  unlocked (the explorer sidebar's `_configured_roots()` follows the same
+  rule). **Add a folder** picks any folder on the server (`FolderBrowser`
+  over `browseLocal`) and saves it with `movie_folders` on - a folder with
+  every option off is not kept, so switching all off removes a hand-added
+  one ("Added by hand" = nothing points at it).
+- **Daily theme sync** (job `theme_sync`, Settings → Jobs, **on by
+  default** at 04:00 - `JOBS[...]['default']`, used until a schedule is
+  saved; `POST /api/jobs/theme-sync` runs it now). `resync_all()`: for
+  every folder with movie folders on, `remove_orphan_themes()` deletes
+  `theme.mp3` from a movie folder that no longer holds a video - and the
+  folder itself once empty - skipping one still arriving (a download not
+  `done` writing into it, or a `.part`-style file in it); then, as a
+  download event would, organises loose movies (with "the files already
+  there") and queues the missing themes.
 - Routes: `GET /api/settings/folders?include_hidden=` (destinations from
   mappings, watched folders and torrent `local_dir`s with what points at
   each - secured names only when unlocked - plus any folder with options

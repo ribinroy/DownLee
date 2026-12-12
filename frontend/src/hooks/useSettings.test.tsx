@@ -5,7 +5,7 @@ import { qk } from '../api/queryKeys';
 import { renderHookWithClient } from '../test/queryWrapper';
 import {
   useMappings, useCreateMapping, useUpdateMapping, useDeleteMapping,
-  useCookies, useSaveCookies, useYtdlpVersion, useUpgradeYtdlp, useSyncThumbnails, useCheckFiles,
+  useCookies, useSaveCookies, useYtdlpVersion, useUpgradeYtdlp, useSyncThumbnails, useCheckFiles, useThemeSync,
   useUsers, useSyncUsers, useUpdateUserRole, useBotQueries, useSaveBotQuery, useDeleteBotQuery, useTestBotQuery,
   useRenameRules, useCreateRenameRule, useUpdateRenameRule, useDeleteRenameRule, useReorderRenameRules,
   useRenamePreview, useApplyRenameRules, useJobSchedules, useSaveJobSchedule,
@@ -16,7 +16,7 @@ import {
 vi.mock('../api', () => ({
   fetchMappings: vi.fn(), createMapping: vi.fn(), updateMapping: vi.fn(), deleteMapping: vi.fn(),
   fetchCookies: vi.fn(), saveCookies: vi.fn(),
-  getYtdlpVersion: vi.fn(), upgradeYtdlp: vi.fn(), syncThumbnails: vi.fn(), checkFiles: vi.fn(),
+  getYtdlpVersion: vi.fn(), upgradeYtdlp: vi.fn(), syncThumbnails: vi.fn(), checkFiles: vi.fn(), runThemeSync: vi.fn(),
   fetchJobSchedules: vi.fn(), saveJobSchedule: vi.fn(),
   fetchUsers: vi.fn(), syncUsers: vi.fn(), updateUserRole: vi.fn(),
   fetchBotQueries: vi.fn(), saveBotQuery: vi.fn(), deleteBotQuery: vi.fn(), testBotQuery: vi.fn(),
@@ -104,6 +104,17 @@ describe('cookies and yt-dlp', () => {
     expect(result.current.isError).toBe(true);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['downloads'] });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.jobSchedules() });
+  });
+});
+
+describe('theme sync job', () => {
+  it('refreshes the job line, the worker and the theme history', async () => {
+    vi.mocked(api.runThemeSync).mockResolvedValue({ folders: 2, themes_removed: 1, folders_removed: 1, moved: 0, themes_queued: 3 });
+    const { invalidate, result } = await runMutation(useThemeSync, undefined);
+    expect(result.current.isSuccess).toBe(true);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.jobSchedules() });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.folderActivity() });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'themes'] });
   });
 });
 

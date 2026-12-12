@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Clapperboard, FolderOpen, Loader2, Music, RefreshCw } from 'lucide-react';
+import { Clapperboard, FolderOpen, FolderPlus, Loader2, Music, RefreshCw } from 'lucide-react';
 import type { DestinationFolder, FolderOptions, OrganizePlan } from '../api';
 import { useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder, useSyncThemes } from '../hooks/useSettings';
 import { useLayoutContext } from './Layout';
@@ -8,6 +8,8 @@ import { useErrorToast, notify } from '../lib/notify';
 import { ConfirmDialog } from './ConfirmDialog';
 import { organizeSummary } from '../utils/folderOptions';
 import { FolderActivity } from './FolderActivity';
+import { FolderBrowser } from './FolderBrowser';
+import { browseLocal } from '../api';
 
 /**
  * Settings → Folders: per destination folder, whether a movie gets a folder
@@ -69,6 +71,13 @@ function FolderOptionsList() {
 
   const list = folders.data?.folders ?? [];
 
+  // Any folder on the server, not only the ones a source writes to: picked,
+  // it starts with movie folders on (a folder with every option off isn't kept)
+  const [browsing, setBrowsing] = useState(false);
+  const addFolder = (path: string) => save.mutate({ path, changes: { movie_folders: true } }, {
+    onSuccess: () => notify({ type: 'success', title: 'Folder added', message: path }),
+  });
+
   // Sync themes: fetch the missing ones of the movies already there - moves nothing.
   const sync = useSyncThemes();
   useErrorToast(sync.error, 'Could not sync the themes');
@@ -97,6 +106,25 @@ function FolderOptionsList() {
       {!folders.isLoading && list.length === 0 && (
         <p className="text-sm text-slate-500">No destination folders yet - set one under Sources, VPS or a torrent client.</p>
       )}
+
+      <div className="flex justify-end mb-3">
+        <button
+          type="button"
+          onClick={() => setBrowsing(true)}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs bg-slate-700 text-slate-200 hover:bg-slate-600"
+        >
+          <FolderPlus className="w-4 h-4" /> Add a folder
+        </button>
+      </div>
+      <FolderBrowser
+        isOpen={browsing}
+        onClose={() => setBrowsing(false)}
+        onConfirm={paths => { setBrowsing(false); if (paths[0]) addFolder(paths[0]); }}
+        browseFn={browseLocal}
+        singleSelect
+        title="Add a movie folder"
+        alreadyAdded={list.map(f => f.path)}
+      />
 
       <div className="space-y-3">
         {list.map(folder => (
@@ -141,7 +169,7 @@ function FolderCard({ folder, busy, onChange, onIncludeExisting, syncing, onSync
         <div className="min-w-0">
           <div className="text-sm text-white font-medium break-all">{folder.path}</div>
           <div className="text-xs text-slate-500">
-            {folder.sources.length ? folder.sources.join(', ') : 'Nothing points here any more'}
+            {folder.sources.length ? folder.sources.join(', ') : 'Added by hand'}
             {!folder.exists && ' · folder not found'}
           </div>
         </div>
