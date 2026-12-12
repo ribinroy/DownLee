@@ -55,6 +55,21 @@ class InvalidPattern(Exception):
 # Names
 # --------------------------------------------------------------------------
 
+# What counts as a file extension. Path.suffix takes everything after the last
+# dot, so for a folder pulled from a seedbox - "www.UIndex.org  -  Thunderbolts
+# 2025 1080p" - it reports ".org  -  Thunderbolts 2025 1080p": the rules then
+# saw only "www.UIndex", and the "extension" was reattached as if it were one.
+# A real extension is short and has no spaces.
+_EXTENSION = re.compile(r'\.[A-Za-z0-9]{1,5}$')
+
+
+def file_extension(name: str) -> str:
+    """The name's extension (".mkv"), or '' when it has none - a folder, or a
+    title whose last dot is part of the text rather than an extension."""
+    match = _EXTENSION.search(name or '')
+    return match.group(0) if match else ''
+
+
 def sanitize_filename(name: str, fallback_ext: str = '') -> str:
     """Turn arbitrary text into a safe basename.
 
@@ -65,12 +80,12 @@ def sanitize_filename(name: str, fallback_ext: str = '') -> str:
     if not name or name in ('.', '..'):
         raise RenameError('Rules produced an empty name')
 
-    if fallback_ext and not Path(name).suffix:
+    if fallback_ext and not file_extension(name):
         name = name + fallback_ext
 
     # Trim the stem, never the extension.
     if len(name.encode('utf-8')) > MAX_NAME_BYTES:
-        suffix = Path(name).suffix
+        suffix = file_extension(name)
         stem = name[:len(name) - len(suffix)]
         budget = MAX_NAME_BYTES - len(suffix.encode('utf-8'))
         while len(stem.encode('utf-8')) > budget and stem:
@@ -88,7 +103,8 @@ def unique_name(directory: Path, name: str) -> str:
     """
     if not (directory / name).exists():
         return name
-    stem, suffix = Path(name).stem, Path(name).suffix
+    suffix = file_extension(name)
+    stem = name[:len(name) - len(suffix)]
     for n in range(2, 1000):
         candidate = f"{stem} ({n}){suffix}"
         if not (directory / candidate).exists():
@@ -183,7 +199,7 @@ def apply_rules(filename: str, source: str = None, rules=None):
         return filename, []
 
     original = filename
-    suffix = Path(filename).suffix
+    suffix = file_extension(filename)
     current = filename[:len(filename) - len(suffix)] if suffix else filename
     applied = []
 
@@ -246,11 +262,11 @@ def rename_for_download(filename: str, source: str = None) -> str:
         new_name, applied = apply_rules(filename, source)
         if applied:
             logger.info("Rename rules: %r -> %r (%s)", filename, new_name, ', '.join(applied))
-        return sanitize_filename(new_name, fallback_ext=Path(filename).suffix)
+        return sanitize_filename(new_name, fallback_ext=file_extension(filename))
     except Exception as e:
         logger.error("Rename rules failed for %r, falling back: %s", filename, e)
         try:
-            return sanitize_filename(filename, fallback_ext=Path(filename).suffix)
+            return sanitize_filename(filename, fallback_ext=file_extension(filename))
         except RenameError:
             # Nothing usable survives (e.g. the name was just dots). Anything
             # returned here is joined onto a directory, so it must be inert -

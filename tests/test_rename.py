@@ -164,3 +164,41 @@ def test_rename_for_download_never_raises(monkeypatch):
 def test_rename_for_download_sanitizes_even_with_no_rules(monkeypatch):
     monkeypatch.setattr(rename, '_load_rules', lambda: [])
     assert '/' not in rename.rename_for_download('../../etc/passwd', 'vps')
+
+
+# --- extension detection --------------------------------------------------
+# Path.suffix takes everything after the last dot, which for a seedbox folder
+# named after a site ("www.UIndex.org  -  Title 2025 1080p") is not an
+# extension at all. Treating it as one hid most of the name from the rules.
+
+@pytest.mark.parametrize('name, ext', [
+    ('Movie.mkv', '.mkv'),
+    ('Movie (2025) 1080p.MP4', '.MP4'),
+    ('show.s01e01.m2ts', '.m2ts'),
+    ('www.UIndex.org    -    Thunderbolts 2025 1080p HFR BluRay', ''),
+    ('Some Folder', ''),
+    ('Trailing dot.', ''),
+    ('', ''),
+])
+def test_file_extension_only_counts_a_short_spaceless_suffix(name, ext):
+    assert rename.file_extension(name) == ext
+
+
+def test_rules_see_the_whole_name_of_a_folder_with_a_site_prefix():
+    chain = rules((r'^www\.\S+\s*-\s*', ''))
+    new, applied = rename.apply_rules(
+        'www.UIndex.org    -    Thunderbolts 2025 1080p HFR BluRay', 'vps', rules=chain)
+    assert new == 'Thunderbolts 2025 1080p HFR BluRay'
+    assert applied
+
+
+def test_rename_for_download_adds_no_fake_extension_to_a_folder(monkeypatch):
+    chain = rules((r'^www\.\S+\s*-\s*', ''))
+    monkeypatch.setattr(rename, '_load_rules', lambda: chain)
+    assert rename.rename_for_download(
+        'www.UIndex.org  -  Greenland 2020 UHD', 'vps') == 'Greenland 2020 UHD'
+
+
+def test_unique_name_suffixes_a_dotted_folder_name_at_the_end(tmp_path):
+    (tmp_path / 'Mr.Robot S01').mkdir()
+    assert rename.unique_name(tmp_path, 'Mr.Robot S01') == 'Mr.Robot S01 (2)'
