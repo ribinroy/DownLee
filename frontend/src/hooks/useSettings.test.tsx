@@ -10,7 +10,7 @@ import {
   useRenameRules, useCreateRenameRule, useUpdateRenameRule, useDeleteRenameRule, useReorderRenameRules,
   useRenamePreview, useApplyRenameRules, useJobSchedules, useSaveJobSchedule,
   useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder, useFolderActivity, useRefetchTheme,
-  useSearchThemes, useThemeHistory,
+  useSearchThemes, useThemeHistory, useSyncThemes, useStopFolderJobs,
 } from './useSettings';
 
 vi.mock('../api', () => ({
@@ -23,7 +23,7 @@ vi.mock('../api', () => ({
   fetchRenameRules: vi.fn(), createRenameRule: vi.fn(), updateRenameRule: vi.fn(), deleteRenameRule: vi.fn(),
   reorderRenameRules: vi.fn(), testRenameRules: vi.fn(), applyRenameRules: vi.fn(),
   fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
-  fetchFolderActivity: vi.fn(), refetchTheme: vi.fn(), searchThemes: vi.fn(), fetchThemeHistory: vi.fn(),
+  fetchFolderActivity: vi.fn(), refetchTheme: vi.fn(), searchThemes: vi.fn(), fetchThemeHistory: vi.fn(), syncThemes: vi.fn(), stopFolderJobs: vi.fn(),
 }));
 
 beforeEach(() => { vi.resetAllMocks(); });
@@ -272,6 +272,20 @@ describe('folder activity', () => {
     expect(api.refetchTheme).toHaveBeenCalledWith({ download_id: 4 }, 'https://y/1');
     expect(client.getQueryData(qk.folderActivity())).toEqual(queued);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'themes'] });
+  });
+
+  it('sync themes and stop write the worker state into the cache', async () => {
+    const state = { current: null, queued: [{ id: 2, kind: 'theme' as const, target: '/m/A/X', queued_at: 1 }], recent: [] };
+    vi.mocked(api.syncThemes).mockResolvedValue({ ...state, themes: ['/m/A/X'], started: 1 });
+    vi.mocked(api.stopFolderJobs).mockResolvedValue({ ...state, queued: [], cancelled: 1, stopped: false });
+    const { result, client } = renderHookWithClient(() => ({ sync: useSyncThemes(), stop: useStopFolderJobs() }));
+    act(() => { result.current.sync.mutate('/m/A'); });
+    await waitFor(() => expect(result.current.sync.isSuccess).toBe(true));
+    expect(api.syncThemes).toHaveBeenCalledWith('/m/A');
+    expect(client.getQueryData(qk.folderActivity())).toEqual(state);
+    act(() => { result.current.stop.mutate(); });
+    await waitFor(() => expect(result.current.stop.isSuccess).toBe(true));
+    expect(client.getQueryData(qk.folderActivity())).toEqual({ ...state, queued: [] });
   });
 
   it('searches for candidates', async () => {

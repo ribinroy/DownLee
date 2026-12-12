@@ -1721,6 +1721,16 @@ export function refetchTheme(target: ThemeTarget, url?: string): Promise<FolderA
   return foldersRequest('/theme', { method: 'POST', body: JSON.stringify({ ...target, ...(url ? { url } : {}) }) });
 }
 
+/** Queue a theme for every movie folder in `path` that has none (nothing is moved). */
+export function syncThemes(path: string): Promise<FolderActivity & { themes: string[]; started: number }> {
+  return foldersRequest('/sync-themes', { method: 'POST', body: JSON.stringify({ path }) });
+}
+
+/** Drop the waiting theme/organise jobs and stop the running yt-dlp. */
+export function stopFolderJobs(): Promise<FolderActivity & { cancelled: number; stopped: boolean }> {
+  return foldersRequest('/stop', { method: 'POST' });
+}
+
 export interface ThemeCandidate {
   id: string | null;
   title: string | null;

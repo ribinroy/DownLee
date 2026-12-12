@@ -801,3 +801,109 @@ def test_the_pick_and_search_routes(client, auth, db, lib, movie_worker, monkeyp
     assert post('/api/settings/folders/theme', {'download_id': 'x'}).status_code == 404
     assert post('/api/settings/folders/theme', {'download_id': 999}).status_code == 404
     assert client.post('/api/settings/folders/theme/search', json={}).status_code == 401
+
+
+def test_ytdlp_gets_node_and_ffmpeg_by_absolute_path_past_a_venv_only_path(monkeypatch, tmp_path):
+    """The service runs with PATH = venv/bin: a bare "node"/"ffmpeg" isn't
+    found there, so yt-dlp gets both by absolute path."""
+    import backend.utils as u
+    bindir = tmp_path / 'bin'
+    bindir.mkdir()
+    for tool in ('node', 'ffmpeg'):
+        f = bindir / tool
+        f.write_text('#!/bin/sh\n')
+        f.chmod(0o755)
+    monkeypatch.setenv('PATH', str(tmp_path / 'venv-bin'))
+    monkeypatch.setattr(u, '_TOOL_DIRS', (str(bindir),))
+    assert u.ytdlp_tool_args() == ['--js-runtimes', f'node:{bindir}/node', '--ffmpeg-location', f'{bindir}/ffmpeg']
+    monkeypatch.setattr(u, '_TOOL_DIRS', ())
+    assert u.ytdlp_tool_args() == ['--js-runtimes', 'node']
+
+
+def test_theme_fetch_and_search_pass_the_tool_paths(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(mf, 'ytdlp_tool_args', lambda: ['--ffmpeg-location', '/x/ffmpeg'])
+
+    def fake_run(cmd, timeout):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, '', 'nothing')
+    monkeypatch.setattr(mf, '_run', fake_run)
+    mf.fetch_theme(tmp_path / 'Dune (2021)')
+    with pytest.raises(ValueError):
+        mf.search_themes('dune')
+    assert all('/x/ffmpeg' in c for c in seen) and len(seen) == 2
+
+
+# --- sync themes / stop -----------------------------------------------------
+
+def test_sync_themes_queues_every_movie_folder_without_one_and_moves_nothing(lib, movie_worker):
+    for name in ('A (2001)', 'B (2002)', 'C (2003)', 'Show S01E01'):
+        (lib / name).mkdir()
+        (lib / name / f'{name}.mkv').write_bytes(b'v')
+    (lib / 'C (2003)' / 'theme.mp3').write_bytes(b'm')
+    (lib / 'Empty').mkdir()
+    (lib / 'Loose.mkv').write_bytes(b'v'); old(lib / 'Loose.mkv')
+    out = mf.sync_themes(lib)
+    assert out == {'themes': [str(lib / 'A (2001)'), str(lib / 'B (2002)')], 'started': 2}
+    assert movie_worker.keys() == [('theme', str(lib / 'A (2001)')), ('theme', str(lib / 'B (2002)'))]
+    assert (lib / 'Loose.mkv').exists()
+    assert mf.sync_themes(lib)['started'] == 0          # already waiting
+    assert mf.missing_themes(lib / 'nope') == []
+
+
+def test_stop_drops_what_waits_and_kills_the_running_ytdlp():
+    import threading
+    worker = mf._Worker()
+    started, release, ran = threading.Event(), threading.Event(), []
+
+    def slow():
+        started.set()
+        mf._run(['sleep', '30'], 60)       # killed by stop -> Cancelled
+
+    assert worker.submit(('theme', '/m/A'), slow)
+    assert started.wait(5)
+    for _ in range(50):                    # until sleep is running
+        if mf._procs:
+            break
+        time.sleep(0.05)
+    assert worker.submit(('theme', '/m/B'), lambda: ran.append('B'))
+    assert worker.submit(('event', '1'), lambda: (ran.append('event'), release.set()))
+    out = worker.cancel()
+    assert out == {'cancelled': 1, 'stopped': True}
+    assert release.wait(5)
+    assert ran == ['event']                # B was dropped, the bookkeeping ran
+    snap = worker.snapshot()
+    assert snap['recent'][0]['status'] == 'cancelled' and snap['current'] is None
+    # A dropped key can be queued again and runs
+    done = threading.Event()
+    assert worker.submit(('theme', '/m/B'), done.set)
+    assert done.wait(5)
+
+
+def test_a_run_past_its_timeout_is_killed():
+    with pytest.raises(subprocess.TimeoutExpired):
+        mf._run(['sleep', '5'], 0.2)
+    assert not mf._procs
+
+
+def test_a_stopped_fetch_is_logged_as_cancelled(db, tmp_path, monkeypatch):
+    def stopped(*a, **k):
+        raise mf.Cancelled('Stopped')
+    monkeypatch.setattr(mf, 'fetch_theme', stopped)
+    with pytest.raises(mf.Cancelled):
+        mf._theme_job(str(tmp_path / 'X'), 'X.mkv')
+    row = db.get_theme_downloads()['items'][0]
+    assert row['status'] == 'cancelled' and row['finished_at']
+
+
+def test_the_sync_and_stop_routes(client, auth, lib, movie_worker):
+    (lib / 'A (2001)').mkdir()
+    (lib / 'A (2001)' / 'A.mkv').write_bytes(b'v')
+    body = client.post('/api/settings/folders/sync-themes', headers=auth, json={'path': str(lib)}).get_json()
+    assert body['started'] == 1 and body['themes'] == [str(lib / 'A (2001)')]
+    assert body['queued'] == [{'kind': 'theme', 'target': str(lib / 'A (2001)')}]
+    assert client.post('/api/settings/folders/sync-themes', headers=auth, json={'path': 'x'}).status_code == 400
+    assert client.post('/api/settings/folders/sync-themes', headers=auth,
+                       json={'path': str(lib / 'nope')}).status_code == 404
+    body = client.post('/api/settings/folders/stop', headers=auth).get_json()
+    assert body['cancelled'] == 1 and body['stopped'] is False and movie_worker.keys() == []

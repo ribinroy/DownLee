@@ -16,6 +16,7 @@ from backend.database import get_db, generate_uuid
 from backend.web_app import get_socketio
 from backend import metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
+from backend.utils import ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ class YtdlpDownloader:
                 '--dump-json',
                 '--no-download',
                 '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                '--js-runtimes', 'node',  # Use Node.js for YouTube JS extraction
+                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
             ]
             cmd.extend(self._get_cookie_args())
             cmd.append(url)
@@ -362,7 +363,7 @@ class YtdlpDownloader:
                 '-o', output_template,
                 '--no-mtime',  # Don't set file modification time
                 '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                '--js-runtimes', 'node',  # Use Node.js for YouTube JS extraction
+                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
                 # Without a socket timeout a dropped uplink leaves the read
                 # blocking on a dead socket: no output, no error, a download
                 # that just sits at 47% forever. Fail the read instead and let

@@ -2,11 +2,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
+import { captureToasts } from '../test/toasts';
 import { FolderSettings } from './FolderSettings';
 
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
-  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
+  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(), syncThemes: vi.fn(),
 }));
 vi.mock('./Layout', () => ({ useLayoutContext: () => ({ showSecured: false }) }));
 vi.mock('./FolderActivity', () => ({ FolderActivity: () => <div data-testid="activity" /> }));
@@ -26,6 +27,22 @@ beforeEach(() => {
 });
 
 describe('FolderSettings', () => {
+  it('Sync themes fetches the missing ones of a folder with themes on', async () => {
+    const toasts = captureToasts();
+    vi.mocked(api.syncThemes).mockResolvedValueOnce({ themes: ['/mnt/To6/A', '/mnt/To6/B'], started: 2, current: null, queued: [], recent: [] })
+      .mockResolvedValueOnce({ themes: [], started: 0, current: null, queued: [], recent: [] });
+    renderWithClient(<FolderSettings />, { router: true });
+    const buttons = await screen.findAllByRole('button', { name: /Sync themes/ });
+    expect(buttons).toHaveLength(1);                      // base has themes off and is missing
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(api.syncThemes).toHaveBeenCalledWith('/mnt/To6'));
+    await waitFor(() => expect(toasts.titles()).toContain('Fetching 2 themes'));
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(toasts.titles()).toContain('Every movie has its theme'));
+    toasts.stop();
+  });
+
+
   it('has a Folders view and an Activity view, kept in the URL', async () => {
     renderWithClient(<FolderSettings />, { router: true, initialEntries: ['/settings/folders?view=activity'] });
     expect(screen.getByTestId('activity')).toBeInTheDocument();

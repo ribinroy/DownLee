@@ -45,6 +45,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from backend.utils import ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
 
@@ -220,9 +221,46 @@ def _ytdlp_path():
     return YtdlpDownloader.YTDLP_PATH
 
 
+class Cancelled(Exception):
+    """The Stop button killed the yt-dlp this job was waiting on."""
+
+
+_procs = set()               # yt-dlp processes running now, for stop()
+_procs_lock = threading.Lock()
+
+
 def _run(cmd, timeout):
-    """subprocess.run, separate so the tests can fake yt-dlp."""
-    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    """subprocess.run that stop() can kill; separate so the tests can fake
+    yt-dlp. A run killed by stop() raises Cancelled."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    proc.cancelled = False
+    with _procs_lock:
+        _procs.add(proc)
+    try:
+        try:
+            out, err = proc.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.communicate()
+            raise
+    finally:
+        with _procs_lock:
+            _procs.discard(proc)
+    if proc.cancelled:
+        raise Cancelled('Stopped')
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def _kill_running() -> int:
+    with _procs_lock:
+        procs = list(_procs)
+    for proc in procs:
+        proc.cancelled = True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    return len(procs)
 
 
 # yt-dlp prints this once the mp3 is in place, so the activity view can say
@@ -297,7 +335,7 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
             _ytdlp_path(), *source,
             '--max-downloads', '1', '--no-playlist', '--no-mtime',
             '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-            '--js-runtimes', 'node', '--socket-timeout', '30',
+            *ytdlp_tool_args(), '--socket-timeout', '30',
             '--print', f'after_move:{_PICKED}',
             '-o', str(tmp / 'theme.%(ext)s'),
         ]
@@ -341,7 +379,8 @@ def search_themes(query: str, limit: int = SEARCH_RESULTS) -> list:
     if not query:
         raise ValueError('Nothing to search for')
     cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}',
-           '--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30']
+           '--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30',
+           *ytdlp_tool_args()]
     try:
         result = _run(cmd, 90)
     except (OSError, subprocess.SubprocessError) as e:
@@ -440,6 +479,32 @@ def _sidecars(folder: Path, stem: str, video: Path):
     return out
 
 
+def missing_themes(folder, active=None) -> list:
+    """Movie folders directly in `folder` that hold a video and have no
+    theme.mp3 yet (episodes and folders still being written left out)."""
+    folder = Path(normalize(folder))
+    if not folder.is_dir():
+        return []
+    active = _active_paths() if active is None else active
+    return [str(entry) for entry in sorted(folder.iterdir())
+            if entry.is_dir() and not entry.name.startswith('.') and not is_episode(entry.name)
+            and not (entry / THEME_NAME).exists() and str(entry) not in active
+            and _holds_video(entry)]
+
+
+def sync_themes(folder) -> dict:
+    """The Sync themes button: queue a theme for every movie folder in
+    `folder` without one - nothing is moved. -> {themes: [dir], queued: n}."""
+    themes = missing_themes(folder)
+    return {'themes': themes, 'started': sum(1 for path in themes if request_theme(path))}
+
+
+def stop() -> dict:
+    """The Stop button: drop the waiting theme/organise jobs and kill the
+    running yt-dlp. -> {cancelled, stopped}."""
+    return _worker.cancel()
+
+
 def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
     """Put every movie lying loose in `folder` into a folder of its own, and
     (with the theme option, or `themes=True`) queue a theme for every movie
@@ -513,11 +578,7 @@ def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
                     break
 
     if want_themes:
-        for entry in sorted(folder.iterdir()):
-            if (entry.is_dir() and not entry.name.startswith('.') and not is_episode(entry.name)
-                    and not (entry / THEME_NAME).exists() and str(entry) not in active
-                    and _holds_video(entry)):
-                report['themes'].append(str(entry))
+        report['themes'].extend(missing_themes(folder, active))
         if dry_run:
             # Folders this run would create get a theme too.
             for m in report['moved']:
@@ -569,19 +630,34 @@ class _Worker:
             if not self._thread or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._loop, name='movie-folders', daemon=True)
                 self._thread.start()
-        self._q.put((key, fn, args))
+        self._q.put((key, fn, args, entry['id']))
         return True
+
+    def cancel(self) -> dict:
+        """Drop every listed job still waiting (download events stay - they
+        are bookkeeping) and kill the yt-dlp the running one waits on."""
+        with self._lock:
+            dropped = [k for k, e in self._pending.items() if e['kind'] != 'event']
+            for k in dropped:
+                del self._pending[k]
+            running = self._current is not None and self._current['kind'] != 'event'
+        return {'cancelled': len(dropped), 'stopped': bool(running and _kill_running())}
 
     def _loop(self):
         while True:
-            key, fn, args = self._q.get()
+            key, fn, args, entry_id = self._q.get()
             with self._lock:
-                entry = self._pending.pop(key, None) or {'kind': key[0]}
+                entry = self._pending.get(key)
+                if entry is None or entry['id'] != entry_id:
+                    continue                    # cancelled while waiting
+                del self._pending[key]
                 entry['started_at'] = time.time()
                 self._current = entry
             try:
                 outcome = fn(*args)
                 status, extra = _describe(outcome)
+            except Cancelled:
+                status, extra = 'cancelled', {}
             except Exception as e:  # noqa: BLE001 - one bad job must not kill the worker
                 logger.error(f"[movie-folders] {key}: {e}")
                 status, extra = 'error', {'error': str(e)}
@@ -670,6 +746,10 @@ def _theme_job(movie_dir, name=None, force=False, download_id=None, url=None):
     try:
         status = fetch_theme(movie_dir, name, force=force, detail=detail, url=url,
                              skip_ids=db.get_theme_video_ids(movie_dir) if force and not url else None)
+    except Cancelled:
+        _emit_theme(download_id, db.update_theme_download(
+            row['id'], status='cancelled', error='Stopped by hand', finished_at=datetime.utcnow()))
+        raise
     except Exception as e:  # noqa: BLE001 - the row must not stay "running"
         _emit_theme(download_id, db.update_theme_download(
             row['id'], status='error', error=str(e), finished_at=datetime.utcnow()))

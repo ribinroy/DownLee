@@ -7,7 +7,7 @@ import {
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
   reorderRenameRules, testRenameRules, applyRenameRules,
-  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder, fetchFolderActivity, refetchTheme, searchThemes, fetchThemeHistory,
+  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder, fetchFolderActivity, refetchTheme, searchThemes, syncThemes, stopFolderJobs, fetchThemeHistory,
   type ThemeTarget, type ThemeHistoryFilter,
   type RenameRuleInput, type FolderOptions, type DestinationFolder,
 } from '../api';
@@ -285,6 +285,30 @@ export function useRefetchTheme() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (vars: { target: ThemeTarget; url?: string }) => refetchTheme(vars.target, vars.url),
+    onSuccess: ({ current, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** Sync themes: queue the missing ones of a folder. */
+export function useSyncThemes() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (path: string) => syncThemes(path),
+    onSuccess: ({ current, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** Stop: empty the worker's line and kill what runs. */
+export function useStopFolderJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => stopFolderJobs(),
     onSuccess: ({ current, queued, recent }) => {
       qc.setQueryData(qk.folderActivity(), { current, queued, recent });
       qc.invalidateQueries({ queryKey: ['settings', 'themes'] });

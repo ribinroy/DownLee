@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Clock, Download as DownloadIcon, ExternalLink, FolderOpen, Loader2, Search, Shuffle, SkipForward } from 'lucide-react';
+import { Clock, Download as DownloadIcon, ExternalLink, FolderOpen, Loader2, Search, Shuffle, SkipForward, Square } from 'lucide-react';
 import type { FolderJob, ThemeHistoryFilter, ThemeRecord } from '../api';
-import { useFolderActivity, useRefetchTheme, useThemeHistory } from '../hooks/useSettings';
+import { useFolderActivity, useRefetchTheme, useStopFolderJobs, useThemeHistory } from '../hooks/useSettings';
 import { useErrorToast, notify } from '../lib/notify';
 import { formatBytes } from '../utils/format';
 import { ago, baseName, clockTime, describeJob, describeTheme, downloadLink, type JobTone } from '../utils/folderOptions';
@@ -62,6 +62,14 @@ export function FolderActivity() {
   useErrorToast(activity.error, 'Could not load the activity');
   useErrorToast(history.error, 'Could not load the theme history');
   useErrorToast(again.error, 'Could not fetch the theme again');
+  const stop = useStopFolderJobs();
+  useErrorToast(stop.error, 'Could not stop');
+  const stopAll = () => stop.mutate(undefined, {
+    onSuccess: res => notify({
+      type: 'info', title: 'Stopped',
+      message: [res.stopped && 'the running fetch', res.cancelled && `${res.cancelled} waiting`].filter(Boolean).join(' and ') || 'Nothing was running',
+    }),
+  });
   const now = useNow(!!activity.data?.current);
 
   const data = activity.data;
@@ -79,7 +87,21 @@ export function FolderActivity() {
     <>
       {/* Now */}
       <div className="bg-slate-700/30 rounded-lg p-4 mb-4">
-        <h3 className="text-white font-medium text-sm mb-2">Now</h3>
+        <div className="flex items-center gap-2 mb-2">
+          <h3 className="text-white font-medium text-sm">Now</h3>
+          {live && (
+            <button
+              type="button"
+              onClick={stopAll}
+              disabled={stop.isPending}
+              className="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-red-500/15 text-red-300 hover:bg-red-500/25 disabled:opacity-50"
+              title="Stop the running fetch and drop everything waiting"
+            >
+              {stop.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3 fill-current" />}
+              Stop{data?.queued.length ? ` all (${data.queued.length + (data.current ? 1 : 0)})` : ''}
+            </button>
+          )}
+        </div>
         {data?.current ? (
           <div className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2 mb-2">
             <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">

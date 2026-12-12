@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Clapperboard, FolderOpen, Loader2, Music } from 'lucide-react';
+import { Clapperboard, FolderOpen, Loader2, Music, RefreshCw } from 'lucide-react';
 import type { DestinationFolder, FolderOptions, OrganizePlan } from '../api';
-import { useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder } from '../hooks/useSettings';
+import { useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder, useSyncThemes } from '../hooks/useSettings';
 import { useLayoutContext } from './Layout';
 import { useErrorToast, notify } from '../lib/notify';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -69,6 +69,17 @@ function FolderOptionsList() {
 
   const list = folders.data?.folders ?? [];
 
+  // Sync themes: fetch the missing ones of the movies already there - moves nothing.
+  const sync = useSyncThemes();
+  useErrorToast(sync.error, 'Could not sync the themes');
+  const syncThemes = (path: string) => sync.mutate(path, {
+    onSuccess: res => notify({
+      type: 'info',
+      title: res.started ? `Fetching ${res.started} theme${res.started === 1 ? '' : 's'}` : 'Every movie has its theme',
+      message: res.started ? 'Follow them under Activity' : path,
+    }),
+  });
+
   return (
     <>
       <p className="text-sm text-slate-400 mb-4">
@@ -95,6 +106,8 @@ function FolderOptionsList() {
             busy={preview.isPending && preview.variables === folder.path}
             onChange={changes => set(folder.path, changes)}
             onIncludeExisting={() => askIncludeExisting(folder.path)}
+            syncing={sync.isPending && sync.variables === folder.path}
+            onSyncThemes={() => syncThemes(folder.path)}
           />
         ))}
       </div>
@@ -112,11 +125,13 @@ function FolderOptionsList() {
   );
 }
 
-function FolderCard({ folder, busy, onChange, onIncludeExisting }: {
+function FolderCard({ folder, busy, onChange, onIncludeExisting, syncing, onSyncThemes }: {
   folder: DestinationFolder;
   busy: boolean;
   onChange: (changes: Partial<FolderOptions>) => void;
   onIncludeExisting: () => void;
+  syncing?: boolean;
+  onSyncThemes?: () => void;
 }) {
   const o = folder.options;
   return (
@@ -130,6 +145,18 @@ function FolderCard({ folder, busy, onChange, onIncludeExisting }: {
             {!folder.exists && ' · folder not found'}
           </div>
         </div>
+        {o.theme_song && folder.exists && onSyncThemes && (
+          <button
+            type="button"
+            onClick={onSyncThemes}
+            disabled={syncing}
+            className="ml-auto flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50 shrink-0"
+            title="Fetch the theme of every movie here that has none - nothing is moved"
+          >
+            <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
+            Sync themes
+          </button>
+        )}
       </div>
       <div className="space-y-2">
         <Switch

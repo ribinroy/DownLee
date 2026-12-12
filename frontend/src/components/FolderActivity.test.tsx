@@ -6,7 +6,7 @@ import { FolderActivity } from './FolderActivity';
 
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
-  fetchFolderActivity: vi.fn(), refetchTheme: vi.fn(), fetchThemeHistory: vi.fn(), searchThemes: vi.fn(),
+  fetchFolderActivity: vi.fn(), refetchTheme: vi.fn(), fetchThemeHistory: vi.fn(), searchThemes: vi.fn(), stopFolderJobs: vi.fn(),
 }));
 
 const now = Date.now() / 1000;
@@ -96,6 +96,19 @@ describe('FolderActivity', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pick a different theme for Interstellar.2014' }));
     expect(await screen.findByRole('dialog', { name: 'Theme for Interstellar.2014' })).toBeInTheDocument();
     await waitFor(() => expect(api.searchThemes).toHaveBeenCalledWith({ download_id: 12 }, undefined));
+  });
+
+  it('Stop drops what waits and stops what runs; hidden when idle', async () => {
+    vi.mocked(api.fetchFolderActivity).mockResolvedValue({
+      current: { id: 5, kind: 'theme', target: '/mnt/To6/Dune', queued_at: now - 5, started_at: now - 3 },
+      queued: [{ id: 6, kind: 'theme', target: '/mnt/To6/Alien', queued_at: now }], recent: [],
+    });
+    vi.mocked(api.stopFolderJobs).mockResolvedValue({ cancelled: 1, stopped: true, current: null, queued: [], recent: [] });
+    renderWithClient(<FolderActivity />, { router: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Stop all (2)' }));
+    await waitFor(() => expect(api.stopFolderJobs).toHaveBeenCalled());
+    expect(await screen.findByText('Nothing running.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
   });
 
   it('empty history', async () => {

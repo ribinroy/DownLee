@@ -157,6 +157,11 @@ class _RecordingWorker:
         self.jobs.append((key, fn, args))
         return True
 
+    def cancel(self):
+        dropped = [j for j in self.jobs if j[0][0] != 'event']
+        self.jobs = [j for j in self.jobs if j[0][0] == 'event']
+        return {'cancelled': len(dropped), 'stopped': False}
+
     def snapshot(self):
         return {'current': None, 'recent': [],
                 'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}

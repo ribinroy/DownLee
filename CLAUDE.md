@@ -193,7 +193,7 @@ Note: legacy `labels`/`source_labels` tables and `downloads.label_id` may still 
 
 **`theme_downloads`** - One row per theme-song fetch (movie folders; see *Movie folders & theme songs*)
 - `id` (PK), `download_id` (the download it belongs to; NULL when none is known), `movie_dir`, `query` (the search, or the picked URL)
-- `status` (`running` | `done` | `not_found` | `failed` | `no_title` | `error`), `forced` (fetch again / picked by hand), `replaced`
+- `status` (`running` | `done` | `not_found` | `failed` | `no_title` | `error` | `cancelled`), `forced` (fetch again / picked by hand), `replaced`
 - `video_id`, `video_title`, `video_url`, `video_channel`, `duration` (s), `size` (bytes of theme.mp3), `error` (yt-dlp's last lines)
 - `started_at`, `finished_at`; a log - never soft-deleted
 
@@ -1236,6 +1236,25 @@ is the transport.
   the table, so it survives restarts; `& id != '...'` in the match filter,
   `ytsearch` widened by as many). The current `theme.mp3` is only replaced
   once the new one is in hand.
+- **Sync themes / Stop.** A folder card with themes on has **Sync themes**
+  (`POST .../sync-themes` `{path}` -> `sync_themes()`): a theme queued for
+  every movie folder in it without `theme.mp3` (`missing_themes()`, the same
+  scan `organize_folder()` uses) - nothing is moved, unlike
+  `include_existing`. The Activity view's **Stop** (`POST .../stop` ->
+  `stop()` -> `_Worker.cancel()`) drops every waiting theme/organise job
+  (download events stay - they are bookkeeping) and kills the yt-dlp the
+  running one waits on: `_run()` is a `Popen` registered in `_procs`, a kill
+  from stop raises `Cancelled`, and the job's row ends `cancelled` (no 6 h
+  "nothing found" memory; the badge reads it as "no theme yet"). Queue items
+  carry their entry id, so a dropped job still in the `queue.Queue` is
+  skipped and the same key can be queued again.
+- **yt-dlp needs node and ffmpeg by absolute path.** The service runs with
+  `PATH` = the venv's bin only, so a bare `--js-runtimes node` finds no
+  runtime and `-x`/merging fail with "ffmpeg not found".
+  `utils.ytdlp_tool_args()` (`find_tool()`: `shutil.which`, then
+  `/usr/local/bin`, `/usr/bin`, `/bin`, `/snap/bin`) gives
+  `--js-runtimes node:<path> --ffmpeg-location <path>`; every yt-dlp call
+  (theme fetch and search, URL check, URL download) passes it.
 - Routes: `GET /api/settings/folders?include_hidden=` (destinations from
   mappings, watched folders and torrent `local_dir`s with what points at
   each - secured names only when unlocked - plus any folder with options
@@ -1244,7 +1263,9 @@ is the transport.
   organizing}`, `POST /api/settings/folders/organize` `{path, dry_run=true}`
   -> `{moved, skipped, themes}` or `{queued}`, `GET .../activity`,
   `GET .../themes`, `POST .../theme` `{path|download_id, url?}` ->
-  `{started, path, current, queued, recent}`, `POST .../theme/search`.
+  `{started, path, current, queued, recent}`, `POST .../theme/search`,
+  `POST .../sync-themes` `{path}` -> `{themes, started, ...activity}`,
+  `POST .../stop` -> `{cancelled, stopped, ...activity}`.
 - Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
   recorder, so no test starts a thread that outlives its database or a real
   yt-dlp search; `_run` is faked where a theme fetch is exercised.

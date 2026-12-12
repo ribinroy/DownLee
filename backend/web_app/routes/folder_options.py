@@ -97,6 +97,26 @@ class FolderOptionsRoutesMixin:
                 return jsonify({'dry_run': True, **mf.organize_folder(path, dry_run=True)})
             return jsonify({'dry_run': False, 'queued': bool(mf.request_organize(path))})
 
+        @self.app.route("/api/settings/folders/sync-themes", methods=["POST"])
+        @token_required
+        def folder_options_sync_themes():
+            """Body: {path}. Queue a theme for every movie folder in it that
+            has none - nothing is moved. -> {themes, started, ...activity}."""
+            data = request.json or {}
+            path = mf.normalize(data.get('path'))
+            if not path or not os.path.isabs(path):
+                return jsonify({'error': 'An absolute folder path is required'}), 400
+            if not os.path.isdir(path):
+                return jsonify({'error': 'Folder not found'}), 404
+            return jsonify({**mf.sync_themes(path), **mf.activity()})
+
+        @self.app.route("/api/settings/folders/stop", methods=["POST"])
+        @token_required
+        def folder_options_stop():
+            """Drop the waiting theme/organise jobs and stop the running one.
+            -> {cancelled, stopped, ...activity}."""
+            return jsonify({**mf.stop(), **mf.activity()})
+
         @self.app.route("/api/settings/folders/activity", methods=["GET"])
         @token_required
         def folder_options_activity():

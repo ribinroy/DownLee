@@ -81,6 +81,7 @@ describe('theme rows and the badge', () => {
     expect(describeTheme({ status: 'running', replaced: false })).toEqual({ label: 'Fetching…', tone: 'running' });
     expect(describeTheme({ status: 'done', replaced: true }).label).toBe('Theme replaced');
     expect(describeTheme({ status: 'not_found', replaced: false }).tone).toBe('warn');
+    expect(describeTheme({ status: 'cancelled', replaced: false })).toEqual({ label: 'Stopped', tone: 'muted' });
   });
 
   it('downloadLink', () => {
@@ -94,5 +95,6 @@ describe('theme rows and the badge', () => {
     expect(themeBadge({ subfolder: 'A', status: 'done' })!.state).toBe('none');
     expect(themeBadge({ subfolder: 'A', status: 'downloading' })).toBeNull();
     expect(themeBadge({})).toBeNull();
+    expect(themeBadge({ theme: { status: 'cancelled' } })!.state).toBe('none');
   });
 });

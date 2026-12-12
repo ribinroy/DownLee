@@ -36,6 +36,7 @@ export function describeJob(job: FolderJob): { label: string; tone: JobTone } {
     case 'failed': return { label: 'yt-dlp failed', tone: 'error' };
     case 'recent_failure': return { label: 'Skipped - nothing found recently', tone: 'muted' };
     case 'no_title': return { label: 'No title in the name', tone: 'warn' };
+    case 'cancelled': return { label: 'Stopped', tone: 'muted' };
     default: return { label: job.status, tone: 'muted' };
   }
 }
@@ -87,7 +88,9 @@ export function themeBadge(d: { subfolder?: string | null; theme?: Pick<ThemeRec
   const t = d.theme;
   if (t?.status === 'done') return { state: 'done', label: 'Theme' };
   if (t?.status === 'running') return { state: 'running', label: 'Theme…' };
-  if (t) return { state: 'missing', label: 'No theme' };
+  // A stopped fetch is no verdict on the movie: it reads as "no theme yet"
+  if (t && t.status !== 'cancelled') return { state: 'missing', label: 'No theme' };
+  if (t) return { state: 'none', label: 'No theme' };
   if (d.subfolder && d.status === 'done') return { state: 'none', label: 'No theme' };
   return null;
 }
