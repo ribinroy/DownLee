@@ -7,6 +7,7 @@ import { useErrorToast, notify } from '../lib/notify';
 import { formatBytes } from '../utils/format';
 import { ago, baseName, clockTime, describeClip, describeJob, describeTheme, downloadLink, type JobTone } from '../utils/folderOptions';
 import { ThemePickerModal } from './ThemePickerModal';
+import { ThemePlayButton } from './ThemePlayButton';
 
 const TONE: Record<JobTone, string> = {
   ok: 'text-emerald-400',
@@ -20,7 +21,7 @@ const FILTERS: { id: ThemeHistoryFilter; label: string }[] = [
   { id: '', label: 'All' },
   { id: 'done', label: 'Saved' },
   { id: 'failed', label: 'Not found' },
-  { id: 'running', label: 'Running' },
+  { id: 'running', label: 'In progress' },
 ];
 
 const PAGE = 50;
@@ -70,12 +71,21 @@ export function FolderActivity() {
       message: [res.stopped && 'the running fetch', res.cancelled && `${res.cancelled} waiting`].filter(Boolean).join(' and ') || 'Nothing was running',
     }),
   });
-  const now = useNow(!!activity.data?.current);
+  const now = useNow(live || items_running(history.data?.items));
 
   const data = activity.data;
   const running = data?.running ?? (data?.current ? [data.current] : []);
+  // Theme fetches are rows of the history below; only organising is shown here
+  const runningThemes = running.filter(j => j.kind === 'theme').length;
+  const runningOther = running.filter(j => j.kind !== 'theme');
   const organised = (data?.recent ?? []).filter(j => j.kind === 'organize');
   const items = history.data?.items ?? [];
+  // Waiting theme jobs live only in the worker's memory: shown as rows above
+  // the history when the filter and search would let them through
+  const q = debounced.toLowerCase();
+  const waiting = (filter === '' || filter === 'running')
+    ? (data?.queued ?? []).filter(j => j.kind === 'theme' && (!q || (j.target ?? '').toLowerCase().includes(q)))
+    : [];
   const total = history.data?.total ?? 0;
 
   const next = (record: ThemeRecord) => again.mutate({ target: { path: record.movie_dir } }, {
@@ -103,37 +113,25 @@ export function FolderActivity() {
             </button>
           )}
         </div>
-        {running.length ? (
-          <ul className="space-y-1.5 mb-2">
-            {running.map(job => (
-              <li key={job.id ?? job.target} className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2">
-                <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span className="truncate">{jobTitle(job)}</span>
-                  <span className="ml-auto text-xs text-cyan-300/80 shrink-0">
-                    {clockTime(now / 1000 - (job.started_at ?? now / 1000))}
-                  </span>
-                </div>
-                <div className="text-xs text-slate-400 mt-0.5 truncate">{job.url || job.target}</div>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-xs text-slate-500">Nothing running.</p>
-        )}
-        {!!data?.queued.length && (
-          <div className="mt-2">
-            <div className="text-xs text-slate-500 mb-1">Waiting ({data.queued.length})</div>
-            <ul className="space-y-0.5">
-              {data.queued.map(job => (
-                <li key={job.id ?? job.target} className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
-                  <Clock className="w-3 h-3 text-slate-500 shrink-0" />
-                  <span className="truncate">{jobTitle(job)}</span>
-                </li>
-              ))}
-            </ul>
+        {runningOther.map(job => (
+          <div key={job.id ?? job.target} className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2 mb-1.5">
+            <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span className="truncate">{jobTitle(job)}</span>
+              <span className="ml-auto text-xs text-cyan-300/80 shrink-0">
+                {clockTime(now / 1000 - (job.started_at ?? now / 1000))}
+              </span>
+            </div>
           </div>
+        ))}
+        {(runningThemes > 0 || !!data?.queued.length) && (
+          <p className="flex items-center gap-2 text-xs text-cyan-300">
+            {runningThemes > 0 && <Loader2 className="w-3 h-3 animate-spin" />}
+            {[runningThemes && `${runningThemes} fetching`, data?.queued.length && `${data.queued.length} waiting`]
+              .filter(Boolean).join(' · ')} - listed at the top of Theme songs
+          </p>
         )}
+        {!running.length && !data?.queued.length && <p className="text-xs text-slate-500">Nothing running.</p>}
         {!!organised.length && (
           <div className="mt-3">
             <div className="text-xs text-slate-500 mb-1">Folders organised (since the server started)</div>
@@ -177,11 +175,11 @@ export function FolderActivity() {
         </div>
 
         {history.isLoading && <div className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>}
-        {history.isSuccess && !items.length && (
+        {history.isSuccess && !items.length && !waiting.length && (
           <p className="text-xs text-slate-500">{debounced || filter ? 'Nothing matches.' : 'No theme fetched yet.'}</p>
         )}
 
-        {!!items.length && (
+        {!!(items.length || waiting.length) && (
           <div>
             {/* Fixed layout: the columns share the width and long names
                 truncate, so the table never scrolls sideways. Narrower screens
@@ -192,14 +190,15 @@ export function FolderActivity() {
                   <th className="hidden sm:table-cell w-20 font-normal py-1.5 pr-3">When</th>
                   <th className="font-normal py-1.5 pr-3">Movie</th>
                   <th className="hidden md:table-cell font-normal py-1.5 pr-3">Song</th>
-                  <th className="w-28 font-normal py-1.5 pr-3">Result</th>
+                  <th className="w-32 font-normal py-1.5 pr-3">Status</th>
                   <th className="hidden lg:table-cell font-normal py-1.5 pr-3">Download</th>
-                  <th className="w-16 py-1.5"><span className="sr-only">Actions</span></th>
+                  <th className="w-24 py-1.5"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/40">
+                {waiting.map((job, i) => <WaitingRow key={`w${job.id}`} job={job} place={i + 1} />)}
                 {items.map(r => (
-                  <HistoryRow key={r.id} record={r} busy={again.isPending}
+                  <HistoryRow key={r.id} record={r} busy={again.isPending} now={now}
                               onPick={() => setPicking(r)} onNext={() => next(r)} />
                 ))}
               </tbody>
@@ -232,18 +231,18 @@ function jobTitle(job: FolderJob) {
   return `${job.force ? 'Fetching again' : 'Theme for'} ${baseName(job.target)}`;
 }
 
-function HistoryRow({ record: r, busy, onPick, onNext }: {
-  record: ThemeRecord; busy: boolean; onPick: () => void; onNext: () => void;
+function HistoryRow({ record: r, busy, now, onPick, onNext }: {
+  record: ThemeRecord; busy: boolean; now: number; onPick: () => void; onNext: () => void;
 }) {
+  const fetching = r.status === 'running';
   const { label, tone } = describeTheme(r);
   const when = r.finished_at || r.started_at;
   const started = isoSeconds(r.started_at);
   const finished = isoSeconds(r.finished_at);
   return (
-    <tr className="align-top">
+    <tr className={`align-top ${fetching ? 'bg-cyan-500/5' : ''}`}>
       <td className="hidden sm:table-cell py-2 pr-3 whitespace-nowrap text-slate-400" title={when ? new Date(when).toLocaleString() : ''}>
         {ago(isoSeconds(when))}
-        {started && finished && <div className="text-[11px] text-slate-600">took {clockTime(finished - started)}</div>}
       </td>
       <td className="py-2 pr-3">
         <div className="text-slate-200 truncate" title={r.movie_dir}>{baseName(r.movie_dir)}</div>
@@ -258,8 +257,14 @@ function HistoryRow({ record: r, busy, onPick, onNext }: {
         <Song record={r} />
       </td>
       <td className="py-2 pr-3">
-        <span className={TONE[tone]}>{label}</span>
-        {r.forced && r.status !== 'running' && <div className="text-[11px] text-slate-500">by hand</div>}
+        {fetching ? (
+          <span className="inline-flex items-center gap-1 text-cyan-300">
+            <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+            Fetching {clockTime(Math.max(0, now / 1000 - (started ?? now / 1000)))}
+          </span>
+        ) : <span className={TONE[tone]}>{label}</span>}
+        {!fetching && started && finished && <div className="text-[11px] text-slate-500">took {clockTime(finished - started)}</div>}
+        {r.forced && <div className="text-[11px] text-slate-500">by hand</div>}
         {r.error && r.status !== 'done' && (
           <details className="text-[11px] text-slate-500">
             <summary className="cursor-pointer hover:text-slate-300">why</summary>
@@ -271,6 +276,7 @@ function HistoryRow({ record: r, busy, onPick, onNext }: {
         {r.download ? <DownloadLink download={r.download} /> : <span className="text-slate-600">-</span>}
       </td>
       <td className="py-2 whitespace-nowrap text-right">
+        {r.status === 'done' && <ThemePlayButton movieDir={r.movie_dir} version={r.id} title={baseName(r.movie_dir)} />}
         <button onClick={onPick} title="Pick a different song"
                 aria-label={`Pick a different theme for ${baseName(r.movie_dir)}`}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-600">
@@ -320,5 +326,35 @@ function DownloadLink({ download }: { download: NonNullable<ThemeRecord['downloa
       <DownloadIcon className="w-3 h-3 shrink-0" />
       <span className="truncate">#{download.id} {download.file}</span>
     </Link>
+  );
+}
+
+function items_running(items?: ThemeRecord[]) {
+  return !!items?.some(r => r.status === 'running');
+}
+
+function WaitingRow({ job, place }: { job: FolderJob; place: number }) {
+  const name = baseName(job.target ?? '');
+  return (
+    <tr className="align-top">
+      <td className="hidden sm:table-cell py-2 pr-3 whitespace-nowrap text-slate-400">{ago(job.queued_at)}</td>
+      <td className="py-2 pr-3">
+        <div className="text-slate-200 truncate" title={job.target ?? ''}>{name}</div>
+        {job.target && (
+          <div className="text-[11px] text-slate-500 truncate">
+            <Link to={`/files?path=${encodeURIComponent(job.target)}`} className="hover:text-cyan-400">Open folder</Link>
+          </div>
+        )}
+      </td>
+      <td className="hidden md:table-cell py-2 pr-3 text-[11px] text-slate-500 truncate">
+        {job.url ? <a href={job.url} target="_blank" rel="noreferrer" className="text-cyan-400 hover:text-cyan-300">{job.url}</a> : '-'}
+      </td>
+      <td className="py-2 pr-3">
+        <span className="inline-flex items-center gap-1 text-slate-400"><Clock className="w-3 h-3 shrink-0" />Waiting · #{place}</span>
+        {(job.force || job.url) && <div className="text-[11px] text-slate-500">by hand</div>}
+      </td>
+      <td className="hidden lg:table-cell py-2 pr-3 text-slate-600">-</td>
+      <td className="py-2" />
+    </tr>
   );
 }

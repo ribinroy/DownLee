@@ -134,6 +134,7 @@ Main Thread
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
+|        |- ThemePlayButton.tsx     # ▶ a saved theme.mp3 (one page-wide Audio)
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
@@ -1231,6 +1232,19 @@ is the transport.
   `useRealtime` patches onto the row (a miss never replaces a saved theme on
   the row), and `GET /api/downloads` carries each page row's `theme`
   (`get_latest_themes()`: the latest *done* row wins over a later miss).
+- **The theme table is where fetches are watched.** Rows still `running`
+  come first (`get_theme_downloads()` orders them ahead), with a spinner and
+  a live timer in the **Status** column (one column for state: waiting /
+  fetching m:ss / saved + "took" / not found + why); the jobs still waiting
+  (worker memory, not the table) are drawn above them as "Waiting · #n"
+  rows, when the filter (All / In progress) and search let them through.
+  The Now card keeps only organising, the counts and Stop. A row left
+  `running` by a dead process is closed at startup (`_run_migrations`:
+  `cancelled`, "Interrupted by a restart"). A saved theme has a ▶
+  (`ThemePlayButton`): one page-wide `Audio`, so starting one stops the
+  other; it plays `<movie_dir>/theme.mp3` through the explorer's stream
+  route (media token, `&v=<row id>` against a stale cache) and stops when
+  the page goes.
 - **Settings → Folders has two views** (`?view=activity` in the URL):
   *Folders* (the switches) and *Activity* (`components/FolderActivity.tsx`):
   **Now** - the worker's running job (elapsed), the line behind it and the

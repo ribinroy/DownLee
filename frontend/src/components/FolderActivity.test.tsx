@@ -42,11 +42,19 @@ describe('FolderActivity', () => {
                  finished_at: now - 299, status: 'done', moved: 2, skipped: 0, themes: 2 }],
     });
     renderWithClient(<FolderActivity />, { router: true });
-    expect(await screen.findByText('Theme for Dune')).toBeInTheDocument();
-    expect(screen.getByText('Waiting (2)')).toBeInTheDocument();
-    expect(screen.getByText('Fetching again Alien')).toBeInTheDocument();
-    expect(screen.getByText('Chosen theme for Heat')).toBeInTheDocument();
+    // Theme jobs are rows of the table; the Now card only counts them
+    expect(await screen.findByText('1 fetching · 2 waiting - listed at the top of Theme songs')).toBeInTheDocument();
     expect(screen.getByText('Organised: 2 moved, 2 themes queued')).toBeInTheDocument();
+    const alien = (await screen.findByText('Alien')).closest('tr')!;
+    expect(within(alien).getByText('Waiting · #1')).toBeInTheDocument();
+    expect(within(alien).getByText('by hand')).toBeInTheDocument();
+    const heat = screen.getByText('Heat').closest('tr')!;
+    expect(within(heat).getByText('Waiting · #2')).toBeInTheDocument();
+    expect(within(heat).getByRole('link', { name: 'https://y/h' })).toBeInTheDocument();
+    // Waiting rows come before the history
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toBe(alien);
+    expect(rows[1]).toBe(heat);
     await waitFor(() => expect(api.fetchThemeHistory).toHaveBeenCalled());
   });
 
@@ -97,7 +105,7 @@ describe('FolderActivity', () => {
     renderWithClient(<FolderActivity />, { router: true });
     fireEvent.click(await screen.findByRole('button', { name: 'Fetch the next theme for Interstellar.2014' }));
     await waitFor(() => expect(api.refetchTheme).toHaveBeenCalledWith({ path: saved.movie_dir }, undefined));
-    expect(await screen.findByText('Fetching again Interstellar.2014')).toBeInTheDocument();
+    expect(await screen.findByText('Waiting · #1')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Pick a different theme for Interstellar.2014' }));
     expect(await screen.findByRole('dialog', { name: 'Theme for Interstellar.2014' })).toBeInTheDocument();
@@ -121,10 +129,40 @@ describe('FolderActivity', () => {
     const dune = { id: 5, kind: 'theme' as const, target: '/mnt/To6/Dune', queued_at: now - 5, started_at: now - 3 };
     const heat = { id: 7, kind: 'theme' as const, target: '/mnt/To6/Heat', queued_at: now - 5, started_at: now - 1 };
     vi.mocked(api.fetchFolderActivity).mockResolvedValue({ current: dune, running: [dune, heat], queued: [], recent: [] });
+    vi.mocked(api.fetchThemeHistory).mockResolvedValue({ total: 3, items: [
+      { ...saved, id: 8, status: 'running', video: null, size: null, finished_at: null, started_at: iso(16) },
+      saved, missed] });
     renderWithClient(<FolderActivity />, { router: true });
-    expect(await screen.findByText('Theme for Dune')).toBeInTheDocument();
-    expect(screen.getByText('Theme for Heat')).toBeInTheDocument();
+    expect(await screen.findByText(/2 fetching - listed/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Stop all (2)' })).toBeInTheDocument();
+    // A running fetch is a history row with a live timer in its Status
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(within(rows[0]).getByText(/Fetching 0:1[67]/)).toBeInTheDocument();
+    expect(within(rows[0]).queryByText(/took/)).toBeNull();
+    expect(within(rows[0]).queryByRole('button', { name: /Play the theme/ })).toBeNull();
+  });
+
+  it('waiting rows follow the filter and the search', async () => {
+    vi.mocked(api.fetchFolderActivity).mockResolvedValue({ current: null, recent: [],
+      queued: [{ id: 6, kind: 'theme', target: '/mnt/To6/Alien', queued_at: now }] });
+    renderWithClient(<FolderActivity />, { router: true });
+    expect(await screen.findByText('Waiting · #1')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Saved' }));
+    await waitFor(() => expect(screen.queryByText('Waiting · #1')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'In progress' }));
+    expect(await screen.findByText('Waiting · #1')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Search theme history'), { target: { value: 'dune' } });
+    await waitFor(() => expect(screen.queryByText('Waiting · #1')).toBeNull());
+  });
+
+  it('a saved theme has a play button', async () => {
+    vi.mocked(api.fetchFolderActivity).mockResolvedValue({ current: null, queued: [], recent: [] });
+    renderWithClient(<FolderActivity />, { router: true });
+    const row = (await screen.findByText('Interstellar.2014')).closest('tr')!;
+    expect(within(row).getByRole('button', { name: 'Play the theme of Interstellar.2014' })).toBeInTheDocument();
+    expect(within(row).getByText('took 0:16')).toBeInTheDocument();              // in the Status column
+    const miss = screen.getByText('Obscure').closest('tr')!;
+    expect(within(miss).queryByRole('button', { name: /Play the theme/ })).toBeNull();
   });
 
   it('empty history', async () => {

@@ -8,7 +8,7 @@ import secrets
 import uuid
 from datetime import datetime
 import bcrypt
-from sqlalchemy import create_engine, Column, Integer, BigInteger, String, Float, DateTime, Text, Boolean, Index, text as sql_text
+from sqlalchemy import case, create_engine, Column, Integer, BigInteger, String, Float, DateTime, Text, Boolean, Index, text as sql_text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, scoped_session
 
@@ -577,6 +577,11 @@ class DatabaseManager:
             if 'clip_from' not in theme_columns:
                 conn.execute(text('ALTER TABLE theme_downloads ADD COLUMN clip_from VARCHAR(20)'))
                 conn.commit()
+            # A fetch still "running" at startup died with the old process
+            conn.execute(text("UPDATE theme_downloads SET status = 'cancelled', "
+                              "error = 'Interrupted by a restart', finished_at = :now "
+                              "WHERE status = 'running'"), {'now': datetime.utcnow()})
+            conn.commit()
             if 'file_status' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN file_status TEXT'))
                 conn.commit()
@@ -1322,7 +1327,9 @@ class DatabaseManager:
                 q = q.filter(or_(ThemeDownload.movie_dir.ilike(like), ThemeDownload.query.ilike(like),
                                  ThemeDownload.video_title.ilike(like)))
             total = q.count()
-            rows = q.order_by(ThemeDownload.started_at.desc(), ThemeDownload.id.desc()) \
+            # Running fetches first - the history is also where they are watched
+            running_first = case((ThemeDownload.status == 'running', 0), else_=1)
+            rows = q.order_by(running_first, ThemeDownload.started_at.desc(), ThemeDownload.id.desc()) \
                 .offset(max(0, int(offset))).limit(max(1, min(int(limit), 500))).all()
             ids = {r.download_id for r in rows if r.download_id}
             downloads = {}

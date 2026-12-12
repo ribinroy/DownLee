@@ -1062,3 +1062,15 @@ def test_the_real_cut(tmp_path):
                                    str(out)], capture_output=True, text=True).stdout)
     assert 89 <= length <= 91
     assert not _REAL_CUT(tmp_path / 'missing.mp3', tmp_path / 'x.mp3', 0)
+
+
+def test_running_fetches_lead_the_history_and_a_restart_ends_them(db, tmp_path):
+    import backend.database as database
+    old_run = db.add_theme_download('/m/Old', status='running')
+    db.add_theme_download('/m/Done', status='done')
+    items = db.get_theme_downloads()['items']
+    assert [r['movie_dir'] for r in items] == ['/m/Old', '/m/Done']      # running first, even if older
+    # The process that ran it is gone: a new start marks it interrupted
+    again = database.DatabaseManager(f'sqlite:///{tmp_path / "t.db"}')
+    row = [r for r in again.get_theme_downloads()['items'] if r['id'] == old_run['id']][0]
+    assert row['status'] == 'cancelled' and row['error'] == 'Interrupted by a restart' and row['finished_at']
