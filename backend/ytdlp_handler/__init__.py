@@ -215,6 +215,9 @@ class YtdlpDownloader:
             if error:
                 data['error'] = error
             socketio.emit('download:status', data)
+        if status == 'done':
+            from backend.movie_folders import download_event
+            download_event(message_id, 'done')
 
     def emit_new_download(self, download: dict):
         """Emit new download added event"""
@@ -329,6 +332,11 @@ class YtdlpDownloader:
         from backend.utils import resolve_spec, spec_folder
         spec = resolve_spec(source)
         output_dir = spec_folder(spec, DOWNLOAD_DIR / "Videos")
+        # A movie in a folder of its own (backend/movie_folders.py), decided
+        # when the download was created - a resume lands in the same place.
+        record = db.get_download_by_message_id(message_id) or {}
+        if record.get('subfolder'):
+            output_dir = output_dir / record['subfolder']
         output_dir.mkdir(parents=True, exist_ok=True)
         print(f"[yt-dlp] Output folder: {output_dir}")
 
@@ -552,6 +560,10 @@ class YtdlpDownloader:
         from pathlib import Path as _Path
         filename = rename_for_download(f"{title}.{ext or 'mp4'}", domain)
         filename_base = _Path(filename).stem
+        # A movie gets a folder of its own when its destination asks for it.
+        from backend.movie_folders import movie_subfolder
+        from backend.utils import resolve_spec, spec_folder
+        subfolder = movie_subfolder(spec_folder(resolve_spec(domain), DOWNLOAD_DIR / "Videos"), filename)
 
         # Add to database - running, or waiting its turn in the download queue
         from backend.download_queue import admit
@@ -570,7 +582,10 @@ class YtdlpDownloader:
             author=author,
             queue_position=position,
             format_id=format_id,
+            subfolder=subfolder,
         ))
+        from backend.movie_folders import download_event
+        download_event(message_id, 'start')
 
         # Emit new download event
         self.emit_new_download(new_download)

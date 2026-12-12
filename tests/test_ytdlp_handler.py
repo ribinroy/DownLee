@@ -422,6 +422,30 @@ def test_download_goes_to_the_sources_folder(dl, db, spawn, tmp_path):
     assert Path(template).parent == folder and folder.is_dir()
 
 
+def test_a_movie_downloads_into_a_folder_of_its_own(dl, db, scheduled, spawn, tmp_path, movie_worker):
+    """The source's folder has movie folders on: the choice is made when the
+    record is created and download() reads it back - so a resume lands in
+    the same folder even after the option is switched off."""
+    from backend import movie_folders as mf
+    folder = tmp_path / 'tube'
+    db.add_download_type_map('youtube', folder=str(folder))
+    mf.set_options(folder, movie_folders=True)
+    res = dl.start_download('https://www.youtube.com/watch?v=1', LOOP, title='Dune 2021', ext='mkv')
+    assert res['subfolder'] == 'Dune 2021'
+    assert ('event', res['message_id'], 'start') in movie_worker.keys()
+    mf.set_options(folder, movie_folders=False)
+    run(dl.download('https://www.youtube.com/watch?v=1', res['message_id'], custom_title='Dune 2021'))
+    template = spawn.cmds[0][spawn.cmds[0].index('-o') + 1]
+    assert Path(template) == folder / 'Dune 2021' / 'Dune 2021.%(ext)s'
+    assert (folder / 'Dune 2021').is_dir()
+
+
+def test_a_finished_download_tells_the_movie_folders(dl, sock, movie_worker):
+    dl.emit_status('m1', 'downloading')
+    dl.emit_status('m1', 'done')
+    assert movie_worker.keys() == [('event', 'm1', 'done')]
+
+
 def test_download_adds_cookie_args(dl, db, spawn, monkeypatch):
     monkeypatch.setattr(YtdlpDownloader, 'COOKIES_FROM_BROWSER', 'chrome')
     record(db)

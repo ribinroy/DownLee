@@ -143,6 +143,39 @@ def _fast_bcrypt(monkeypatch):
     monkeypatch.setattr(database.User, 'BCRYPT_ROUNDS', 4, raising=False)
 
 
+class _RecordingWorker:
+    """Stands in for movie_folders' background worker: records what would
+    have run instead of starting a thread that could outlive the test (and
+    its database) or start a real yt-dlp search."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, key, fn, *args):
+        if any(k == key for k, _f, _a in self.jobs):
+            return False
+        self.jobs.append((key, fn, args))
+        return True
+
+    def keys(self):
+        return [k for k, _f, _a in self.jobs]
+
+    def run_all(self):
+        """Run what was queued, including what those jobs queue in turn."""
+        while self.jobs:
+            _key, fn, args = self.jobs.pop(0)
+            fn(*args)
+
+
+@pytest.fixture(autouse=True)
+def movie_worker(monkeypatch):
+    from backend import movie_folders
+    worker = _RecordingWorker()
+    monkeypatch.setattr(movie_folders, '_worker', worker)
+    movie_folders._failed.clear()
+    return worker
+
+
 @pytest.fixture(autouse=True)
 def _reset_login_limiter():
     """The login limiter is a process-global singleton keyed by IP+username,

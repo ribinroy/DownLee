@@ -9,6 +9,7 @@ import {
   useUsers, useSyncUsers, useUpdateUserRole, useBotQueries, useSaveBotQuery, useDeleteBotQuery, useTestBotQuery,
   useRenameRules, useCreateRenameRule, useUpdateRenameRule, useDeleteRenameRule, useReorderRenameRules,
   useRenamePreview, useApplyRenameRules, useJobSchedules, useSaveJobSchedule,
+  useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder,
 } from './useSettings';
 
 vi.mock('../api', () => ({
@@ -20,6 +21,7 @@ vi.mock('../api', () => ({
   fetchBotQueries: vi.fn(), saveBotQuery: vi.fn(), deleteBotQuery: vi.fn(), testBotQuery: vi.fn(),
   fetchRenameRules: vi.fn(), createRenameRule: vi.fn(), updateRenameRule: vi.fn(), deleteRenameRule: vi.fn(),
   reorderRenameRules: vi.fn(), testRenameRules: vi.fn(), applyRenameRules: vi.fn(),
+  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
 }));
 
 beforeEach(() => { vi.resetAllMocks(); });
@@ -199,5 +201,52 @@ describe('job schedules', () => {
     const { invalidate } = await runMutation(useSaveJobSchedule, { jobId: 'check_files', update: { time: '04:30' } });
     expect(api.saveJobSchedule).toHaveBeenCalledWith('check_files', { time: '04:30' });
     expect(invalidate).toHaveBeenCalledWith({ queryKey: qk.jobSchedules() });
+  });
+});
+
+describe('folder options', () => {
+  const off = { movie_folders: false, theme_song: false, include_existing: false };
+  const folder = { path: '/mnt/To6', sources: ['vps'], exists: true, options: off };
+
+  it('loads per secured view', async () => {
+    vi.mocked(api.fetchFolderOptions).mockResolvedValue({ folders: [folder] });
+    const { result } = renderHookWithClient(() => useFolderOptions(true));
+    await waitFor(() => expect(result.current.data?.folders).toEqual([folder]));
+    expect(api.fetchFolderOptions).toHaveBeenCalledWith(true);
+  });
+
+  it('a switch flips at once and the server answer is refetched', async () => {
+    let resolve!: (v: Awaited<ReturnType<typeof api.saveFolderOptions>>) => void;
+    vi.mocked(api.saveFolderOptions).mockReturnValue(new Promise(r => { resolve = r; }));
+    const { result, client } = renderHookWithClient(() => useSaveFolderOptions());
+    client.setQueryData(qk.folderOptions(false), { folders: [folder, { ...folder, path: '/other' }] });
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    act(() => { result.current.mutate({ path: '/mnt/To6', changes: { movie_folders: true } }); });
+    await waitFor(() => expect(
+      client.getQueryData<{ folders: typeof folder[] }>(qk.folderOptions(false))?.folders[0].options.movie_folders,
+    ).toBe(true));
+    expect(client.getQueryData<{ folders: typeof folder[] }>(qk.folderOptions(false))?.folders[1].options.movie_folders).toBe(false);
+    act(() => resolve({ path: '/mnt/To6', options: { ...off, movie_folders: true }, organizing: false }));
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/To6', { movie_folders: true });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'folders'] });
+  });
+
+  it('a failed save puts the switch back', async () => {
+    vi.mocked(api.saveFolderOptions).mockRejectedValue(new Error('nope'));
+    const { result, client } = renderHookWithClient(() => useSaveFolderOptions());
+    client.setQueryData(qk.folderOptions(false), { folders: [folder] });
+    act(() => { result.current.mutate({ path: '/mnt/To6', changes: { theme_song: true } }); });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    expect(client.getQueryData<{ folders: typeof folder[] }>(qk.folderOptions(false))?.folders[0].options).toEqual(off);
+  });
+
+  it('previews what organising would do', async () => {
+    const plan = { dry_run: true as const, moved: [], skipped: [], themes: [] };
+    vi.mocked(api.previewOrganizeFolder).mockResolvedValue(plan);
+    const { result } = renderHookWithClient(() => usePreviewOrganizeFolder());
+    act(() => { result.current.mutate('/mnt/To6'); });
+    await waitFor(() => expect(result.current.data).toEqual(plan));
+    expect(api.previewOrganizeFolder).toHaveBeenCalledWith('/mnt/To6');
   });
 });

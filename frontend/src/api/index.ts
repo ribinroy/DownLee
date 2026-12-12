@@ -1632,3 +1632,47 @@ export function getThumbUrl(downloadId: number, filename: string): string {
   return `${API_BASE}/api/thumbs/${downloadId}/${filename}?token=${getMediaToken() ?? ''}`;
 }
 
+
+// --- Folder options (movie folders + theme songs, per destination folder) ---
+export interface FolderOptions {
+  movie_folders: boolean;
+  theme_song: boolean;
+  include_existing: boolean;
+}
+
+export interface DestinationFolder {
+  path: string;
+  sources: string[];
+  exists: boolean;
+  options: FolderOptions;
+}
+
+export interface OrganizePlan {
+  dry_run: true;
+  moved: { from: string; to: string }[];
+  skipped: { path: string; reason: string }[];
+  themes: string[];
+}
+
+async function foldersRequest<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await authFetch(`/api/settings/folders${path}`, {
+    ...init,
+    headers: init?.body ? { 'Content-Type': 'application/json' } : {},
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as { error?: string }).error || 'Request failed');
+  return data as T;
+}
+
+export function fetchFolderOptions(includeHidden: boolean): Promise<{ folders: DestinationFolder[] }> {
+  return foldersRequest(includeHidden ? '?include_hidden=1' : '');
+}
+
+export function saveFolderOptions(path: string, changes: Partial<FolderOptions>):
+  Promise<{ path: string; options: FolderOptions; organizing: boolean }> {
+  return foldersRequest('', { method: 'PUT', body: JSON.stringify({ path, ...changes }) });
+}
+
+export function previewOrganizeFolder(path: string): Promise<OrganizePlan> {
+  return foldersRequest('/organize', { method: 'POST', body: JSON.stringify({ path, dry_run: true }) });
+}

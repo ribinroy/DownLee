@@ -109,7 +109,8 @@ def extract_meta(probe_data: dict) -> dict:
     return meta
 
 
-def find_file(file_name: str, downloaded_from: str = None, url: str = None) -> Path | None:
+def find_file(file_name: str, downloaded_from: str = None, url: str = None,
+              subfolder: str = None) -> Path | None:
     """Find the physical file on disk, checking common locations and the
     source's configured destination folder. For VPS downloads pass the
     remote path as `url` so per-watchfolder destinations are checked too."""
@@ -125,6 +126,9 @@ def find_file(file_name: str, downloaded_from: str = None, url: str = None) -> P
                         path=url if downloaded_from == 'vps' else None)
     if spec.get("folder"):
         possible_paths.insert(0, Path(spec["folder"]) / file_name)
+    if subfolder:
+        # A movie in a folder of its own (backend/movie_folders.py)
+        possible_paths = [p.parent / subfolder / p.name for p in possible_paths] + possible_paths
 
     for p in possible_paths:
         if p.exists():
@@ -154,7 +158,8 @@ async def extract_and_store_meta(message_id) -> bool:
     if not filename or not is_video_file(filename):
         return False
 
-    file_path = find_file(filename, download.get('downloaded_from'), download.get('url'))
+    file_path = find_file(filename, download.get('downloaded_from'), download.get('url'),
+                          download.get('subfolder'))
     if not file_path:
         return False
 
@@ -330,6 +335,7 @@ async def poll_and_extract_meta(message_id):
         return
 
     filename = download.get('file')
-    file_path = find_file(filename, download.get('downloaded_from'), download.get('url'))
+    file_path = find_file(filename, download.get('downloaded_from'), download.get('url'),
+                          download.get('subfolder'))
     if file_path:
         await generate_thumbnails(download.get('id'), str(file_path), duration)

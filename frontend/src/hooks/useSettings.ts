@@ -7,7 +7,8 @@ import {
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
   reorderRenameRules, testRenameRules, applyRenameRules,
-  type RenameRuleInput,
+  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder,
+  type RenameRuleInput, type FolderOptions, type DestinationFolder,
 } from '../api';
 import { qk } from '../api/queryKeys';
 
@@ -231,4 +232,37 @@ export function useSaveJobSchedule() {
       saveJobSchedule(vars.jobId, vars.update),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobSchedules() }),
   });
+}
+
+// --- Folder options (movie folders + theme songs) ---
+export function useFolderOptions(includeHidden: boolean) {
+  return useQuery({
+    queryKey: qk.folderOptions(includeHidden),
+    queryFn: () => fetchFolderOptions(includeHidden),
+  });
+}
+
+/** Saved on flip, applied optimistically so the switch doesn't lag; the
+ *  server's answer (which couples the options - a theme needs a movie
+ *  folder) then wins. */
+export function useSaveFolderOptions() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { path: string; changes: Partial<FolderOptions> }) =>
+      saveFolderOptions(vars.path, vars.changes),
+    onMutate: async ({ path, changes }) => {
+      await qc.cancelQueries({ queryKey: ['settings', 'folders'] });
+      const snapshots = qc.getQueriesData<{ folders: DestinationFolder[] }>({ queryKey: ['settings', 'folders'] });
+      qc.setQueriesData<{ folders: DestinationFolder[] }>({ queryKey: ['settings', 'folders'] }, old => old && {
+        folders: old.folders.map(f => (f.path === path ? { ...f, options: { ...f.options, ...changes } } : f)),
+      });
+      return { snapshots };
+    },
+    onError: (_e, _v, ctx) => ctx?.snapshots.forEach(([key, data]) => qc.setQueryData(key, data)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['settings', 'folders'] }),
+  });
+}
+
+export function usePreviewOrganizeFolder() {
+  return useMutation({ mutationFn: (path: string) => previewOrganizeFolder(path) });
 }

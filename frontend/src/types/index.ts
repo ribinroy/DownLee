@@ -37,6 +37,8 @@ export interface Download {
   file_meta: FileMeta | null;  // Video/audio metadata for video files
   /** Files in a VPS folder pull (a multi-file torrent); null for a single file. */
   file_count?: number | null;
+  /** Folder of its own a movie was written into (<dest>/<subfolder>/<file>); null = straight in the destination */
+  subfolder?: string | null;
   thumb_count: number;  // Number of thumbnail images available
   hidden?: boolean;  // Computed: source/watchfolder is secured
   dest_folder?: string | null;  // Computed: configured destination folder

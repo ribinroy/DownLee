@@ -105,6 +105,9 @@ class VpsDownloader:
             web_app = get_web_app()
             if web_app:
                 web_app.emit_stats()
+        if status == 'done':
+            from backend.movie_folders import download_event
+            download_event(message_id, 'done')
 
     def emit_file_count(self, message_id, file_count):
         """A folder pull now knows how many files it holds - the list shows
@@ -155,6 +158,16 @@ class VpsDownloader:
         # Applied up front so the transfer writes straight to the final name.
         from backend.rename import rename_for_download
         filename = rename_for_download(filename, 'vps')
+        # A single movie file gets a folder of its own when its destination
+        # asks for it (backend/movie_folders.py); a folder pull keeps its own.
+        # Decided now and kept on the record, so a resume lands in the same
+        # place. Only a name with a video extension is taken for a file - the
+        # SFTP stat that would tell for sure comes later, in the transfer.
+        from backend.movie_folders import movie_subfolder
+        from backend.utils import resolve_spec, spec_folder
+        dest_folder = Path(dest) if dest else spec_folder(
+            resolve_spec('vps', path=remote_path), DOWNLOAD_DIR / "VPS")
+        subfolder = movie_subfolder(dest_folder, filename)
 
         # Running, or waiting its turn in the download queue
         from backend.download_queue import admit
@@ -177,8 +190,11 @@ class VpsDownloader:
             # resume too, so it depends on this as well.
             dest_base=dest,
             queue_position=position,
+            subfolder=subfolder,
         ))
         self.emit_new_download(new_download)
+        from backend.movie_folders import download_event
+        download_event(message_id, 'start')
         if started:
             metrics.record_download_started('vps')
             self._spawn(remote_path, message_id, dest)
@@ -315,6 +331,14 @@ class VpsDownloader:
         local_name = record.get('file') or None
         if local_name == posixpath.basename(remote_path.rstrip('/')):
             local_name = None
+        if record.get('subfolder'):
+            if is_dir:
+                # Named like a video, but a folder after all: it has a folder
+                # of its own already.
+                db.update_download_by_message_id(message_id, subfolder=None)
+            else:
+                # A movie in a folder of its own: <base>/<subfolder>/<name>
+                local_name = f"{record['subfolder']}/{record.get('file') or posixpath.basename(src)}"
 
         remote_files = []  # (remote_file, size)
         if is_dir:

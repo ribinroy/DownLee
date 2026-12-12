@@ -76,12 +76,13 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
 |  |- utils/__init__.py             # Helpers (resolve_spec, encryption, MIME types)
 |  |- files.py                      # Filesystem service for the file explorer (mounts, listing, ops, thumbs)
+|  |- movie_folders.py              # Per-destination-folder movie folders (ABC.mp4 -> ABC/ABC.mp4) + theme.mp3 via yt-dlp
 |  |- remote_files.py               # The VPS as a second explorer drive, over SFTP (`vps:` paths)
 |  |- file_transfers.py             # Background copy/move jobs for the explorer (progress, cancel)
 |  |- jobs.py                       # Maintenance job bodies + schedule store + JobScheduler thread
@@ -129,6 +130,7 @@ Main Thread
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
+|        |- FolderSettings.tsx      # Settings → Folders: movie folders / theme song / existing files per destination
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
@@ -154,6 +156,7 @@ Main Thread
 - `file_count` (files in a VPS folder pull - e.g. a multi-file torrent - set when the transfer plans its work, backfilled by the `check_files` job for older pulls; NULL for a single file)
 - `file_status` (JSON object `{path: 'paused'|'skipped'}` - per-file decisions in a VPS folder pull, paths relative to the pull's top folder; a file with no entry is fetched normally, and every run - resume, retry, queue start - honours it. Replaced the older `paused_files` list column; `_run_migrations()` copies those lists across as `{path: 'paused'}`, and the old column is left unused)
 - `vr_projection` (a manual VR projection pick from the web player - 'flat', '180-sbs', '360-mono', ... - shared with the headset feed; NULL = guess from the filename)
+- `subfolder` (the folder of its own a movie was written into - `ABC` for `<dest>/ABC/ABC.mp4` - when its destination has movie folders on; decided when the record is created so a resume lands in the same place; NULL = straight in the destination. `candidate_file_paths()` / `find_file()` look there first, flat as a fallback. See *Movie folders*)
 - `queue_position` (rank in the download queue while `waiting` *or* `downloading` - running ones keep a rank so a reorder can put a waiting one ahead of them; cleared when it leaves both), `format_id` (the yt-dlp format picked, so a queued or resumed download fetches that quality)
 - `created_at`, `updated_at`
 
@@ -1134,6 +1137,73 @@ simple.
   yields targets like `/vps:` and a root button pointing at the *local* `/`, so
   `splitPrefix()` strips the scheme, crumbs are built below `home`, and every
   target gets the prefix put back.
+
+## Movie folders & theme songs
+
+Settings → **Folders**. Options are kept **per destination folder** (one
+`folder_options` setting: `{"/mnt/newhdd/To6": {movie_folders, theme_song,
+include_existing}}`, exact folder, normalised), not per source - several
+sources (a mapping, watched folders, a torrent client's `local_dir`) can point
+at one folder, and it is the folder that is a movie library.
+`backend/movie_folders.py` owns all of it; `web_app/routes/folder_options.py`
+is the transport.
+
+- **`movie_folders`**: a video downloaded into the folder is written to
+  `<folder>/<stem>/<stem>.<ext>`. Each handler asks `movie_subfolder(folder,
+  filename)` when it creates the record (Telegram `_handle_new_file`, yt-dlp
+  `start_download`, VPS `start_download`) and stores the answer in
+  `downloads.subfolder`; every later run (restart, resume, retry, queue start)
+  reads the record, never the option, so a partial file is never orphaned by
+  a toggle. The VPS handler turns it into `local_name = <sub>/<name>` for
+  `_local_destination()`; yt-dlp puts it in the `-o` template's directory.
+  **Not wrapped**: an episode (`S01E02`, `1x02`, `Season 1`), a non-video, a
+  VPS folder pull (it already has a folder - a pull whose name looked like a
+  video but turns out to be a directory clears its `subfolder`), and anything
+  landing deeper than the folder itself (a torrent's single file pulled into
+  `<folder>/<torrent>/`).
+- **The downloads list keeps working** because `candidate_file_paths()` (and
+  `file_meta.find_file(subfolder=)`) put `<base>/<subfolder>/<file>` first for
+  every base and keep the flat paths as a fallback - play, thumbnails, the
+  explorer link, "on disk", the VR feed and `check_files` all go through it.
+  The `file` column stays a bare filename.
+- **`theme_song`** (needs `movie_folders`; switching that off clears it):
+  yt-dlp searches `ytsearch5:"<title> <year> theme song"` (title and year
+  guessed by `movie_title()` - site prefixes, `.`/`_`, bracket groups and
+  quality tags stripped, cut at the year), keeps the first result of 30 s -
+  10 min (`--match-filter`, `--max-downloads 1`), extracts mp3 into a hidden
+  `.theme-*` temp folder and moves `theme.mp3` into the movie folder - the
+  name Plex/Jellyfin play as theme music. A folder that already has one is
+  skipped; a search that found nothing isn't repeated for 6 h (`_failed`, in
+  memory).
+- **When it runs**: the handlers call `download_event(message_id,
+  'start'|'done')` - at record creation (and Telegram's restart) and from
+  each handler's `emit_status(..., 'done')`. It only queues; everything runs
+  on **one daemon worker** (`_Worker`, deduplicated by job key), so a handler
+  never waits on yt-dlp or a file move. A movie in its own folder gets its
+  theme at **start**; a VPS folder pull gets one at **done**, once it is on
+  disk and holds a video (two levels deep).
+- **`include_existing`** (default off): the files already in the folder are
+  organised the same way - `organize_folder()`: every loose top-level video
+  (not an episode) moves into `<stem>/` with its sidecars (`ABC.en.srt`,
+  `ABC.nfo`, `ABC-poster.jpg` - never another video), and done download
+  records pointing at a moved file get their `subfolder` set. Left alone,
+  with the reason: files of a download that isn't `done` (Telegram writes to
+  the final name from the first byte), files modified in the last 60 s,
+  a target already there, a file in the way. With `theme_song`, every movie
+  folder in it without `theme.mp3` gets one queued. It runs when the option
+  is switched on (the UI first shows a dry run - `POST
+  /api/settings/folders/organize` - in a confirm dialog) and then on every
+  start/done event of a download into the folder.
+- Routes: `GET /api/settings/folders?include_hidden=` (destinations from
+  mappings, watched folders and torrent `local_dir`s with what points at
+  each - secured names only when unlocked - plus any folder with options
+  that nothing points at any more), `PUT /api/settings/folders` `{path,
+  movie_folders?, theme_song?, include_existing?}` -> `{path, options,
+  organizing}`, `POST /api/settings/folders/organize` `{path, dry_run=true}`
+  -> `{moved, skipped, themes}` or `{queued}`.
+- Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
+  recorder, so no test starts a thread that outlives its database or a real
+  yt-dlp search; `_run` is faked where a theme fetch is exercised.
 
 ## Logging
 

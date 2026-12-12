@@ -21,6 +21,12 @@ def candidate_file_paths(download, file_name):
     # client's local_dir) can't be derived from the spec - it's on the record.
     if download.get("dest_base"):
         paths.insert(0, Path(download["dest_base"]) / file_name)
+    # A movie written into a folder of its own (backend/movie_folders.py):
+    # look in that folder first under every base, and keep the flat paths as
+    # a fallback for a file that hasn't been moved into it.
+    sub = download.get("subfolder")
+    if sub and file_name:
+        paths = [p.parent / sub / p.name for p in paths] + paths
     return paths
 
 

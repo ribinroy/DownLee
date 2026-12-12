@@ -76,6 +76,12 @@ class Download(Base):
     # on every run - a resume, a retry or a queue start. (Replaces the older
     # `paused_files` list column, migrated into this one.)
     file_status = Column(Text, nullable=True)
+    # The folder of its own a movie was written into ("ABC" for
+    # <dest>/ABC/ABC.mp4) when its destination folder has movie folders on
+    # (backend/movie_folders.py). Decided once, when the download is created,
+    # so a resume writes to the same place even if the option changed since;
+    # NULL = the file sits directly in the destination folder.
+    subfolder = Column(String(500), nullable=True)
 
     def to_dict(self):
         """Convert model to dictionary"""
@@ -107,6 +113,7 @@ class Download(Base):
             'vr_projection': self.vr_projection,
             'file_count': self.file_count,
             'file_status': json.loads(self.file_status) if self.file_status else {},
+            'subfolder': self.subfolder,
         }
 
 
@@ -508,6 +515,9 @@ class DatabaseManager:
             if 'file_count' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN file_count INTEGER'))
                 conn.commit()
+            if 'subfolder' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN subfolder VARCHAR(500)'))
+                conn.commit()
             if 'file_status' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN file_status TEXT'))
                 conn.commit()
@@ -720,7 +730,8 @@ class DatabaseManager:
     def add_download(self, file, status='downloading', progress=0, speed=0,
                      error=None, downloaded_bytes=0, total_bytes=0, pending_time=None,
                      message_id=None, downloaded_from='telegram', url=None, author=None,
-                     chat_id=None, dest_base=None, queue_position=None, format_id=None):
+                     chat_id=None, dest_base=None, queue_position=None, format_id=None,
+                     subfolder=None):
         """Add a new download entry"""
         session = self.get_session()
         try:
@@ -746,6 +757,7 @@ class DatabaseManager:
                 dest_base=dest_base,
                 queue_position=queue_position if status in QUEUED_STATUSES else None,
                 format_id=format_id,
+                subfolder=subfolder,
             )
             session.add(download)
             session.commit()

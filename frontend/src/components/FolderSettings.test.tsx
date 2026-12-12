@@ -1,0 +1,77 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { screen, fireEvent, waitFor } from '@testing-library/react';
+import * as api from '../api';
+import { renderWithClient } from '../test/queryWrapper';
+import { FolderSettings } from './FolderSettings';
+
+vi.mock('../api', async (orig) => ({
+  ...(await orig<typeof api>()),
+  fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
+}));
+vi.mock('./Layout', () => ({ useLayoutContext: () => ({ showSecured: false }) }));
+
+const off = { movie_folders: false, theme_song: false, include_existing: false };
+const to6: api.DestinationFolder = { path: '/mnt/To6', sources: ['vps', 'transmission'], exists: true,
+  options: { ...off, movie_folders: true, theme_song: true } };
+const base: api.DestinationFolder = { path: '/mnt/base', sources: [], exists: false, options: off };
+
+const switches = () => screen.getAllByRole('switch');
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.mocked(api.fetchFolderOptions).mockResolvedValue({ folders: [to6, base] });
+  vi.mocked(api.saveFolderOptions).mockImplementation(async (path, changes) => ({
+    path, options: { ...off, movie_folders: true, ...changes }, organizing: !!changes.include_existing }));
+});
+
+describe('FolderSettings', () => {
+  it('lists each folder with what points at it and its switches', async () => {
+    renderWithClient(<FolderSettings />);
+    expect(await screen.findByText('/mnt/To6')).toBeInTheDocument();
+    expect(screen.getByText('vps, transmission')).toBeInTheDocument();
+    expect(screen.getByText(/Nothing points here any more · folder not found/)).toBeInTheDocument();
+    const [movie, theme, existing, baseMovie, baseTheme] = switches();
+    expect(movie).toHaveAttribute('aria-checked', 'true');
+    expect(theme).toHaveAttribute('aria-checked', 'true');
+    expect(existing).toHaveAttribute('aria-checked', 'false');
+    expect(existing).not.toBeDisabled();
+    expect(baseMovie).toHaveAttribute('aria-checked', 'false');
+    expect(baseTheme).toBeDisabled();                       // a theme needs a movie folder
+  });
+
+  it('a switch saves that option for that folder', async () => {
+    renderWithClient(<FolderSettings />);
+    await screen.findByText('/mnt/base');
+    fireEvent.click(switches()[3]);
+    await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/base', { movie_folders: true }));
+  });
+
+  it('existing files are only switched on after the preview is confirmed', async () => {
+    vi.mocked(api.previewOrganizeFolder).mockResolvedValue({
+      dry_run: true, moved: [{ from: '/mnt/To6/A.mkv', to: '/mnt/To6/A/A.mkv' }], skipped: [], themes: ['/mnt/To6/A'] });
+    renderWithClient(<FolderSettings />);
+    await screen.findByText('/mnt/To6');
+    fireEvent.click(switches()[2]);
+    expect(await screen.findByText(/1 movie will be moved into a folder of its own/)).toBeInTheDocument();
+    expect(api.saveFolderOptions).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Organise' }));
+    await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/To6', { include_existing: true }));
+  });
+
+  it('switching existing files off needs no preview', async () => {
+    vi.mocked(api.fetchFolderOptions).mockResolvedValue({
+      folders: [{ ...to6, options: { ...to6.options, include_existing: true } }, base] });
+    vi.mocked(api.previewOrganizeFolder).mockResolvedValue({ dry_run: true, moved: [], skipped: [], themes: [] });
+    renderWithClient(<FolderSettings />);
+    await screen.findByText('/mnt/To6');
+    fireEvent.click(switches()[2]);
+    await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/To6', { include_existing: false }));
+    expect(api.previewOrganizeFolder).not.toHaveBeenCalled();
+  });
+
+  it('says so when there are no folders', async () => {
+    vi.mocked(api.fetchFolderOptions).mockResolvedValue({ folders: [] });
+    renderWithClient(<FolderSettings />);
+    expect(await screen.findByText(/No destination folders yet/)).toBeInTheDocument();
+  });
+});
