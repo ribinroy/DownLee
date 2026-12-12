@@ -5,7 +5,7 @@ import type { FolderJob, ThemeHistoryFilter, ThemeRecord } from '../api';
 import { useFolderActivity, useRefetchTheme, useStopFolderJobs, useThemeHistory } from '../hooks/useSettings';
 import { useErrorToast, notify } from '../lib/notify';
 import { formatBytes } from '../utils/format';
-import { ago, baseName, clockTime, describeJob, describeTheme, downloadLink, type JobTone } from '../utils/folderOptions';
+import { ago, baseName, clockTime, describeClip, describeJob, describeTheme, downloadLink, type JobTone } from '../utils/folderOptions';
 import { ThemePickerModal } from './ThemePickerModal';
 
 const TONE: Record<JobTone, string> = {
@@ -300,6 +300,14 @@ function Song({ record: r }: { record: ThemeRecord }) {
       <div className="text-[11px] text-slate-500 truncate">
         {[r.video?.channel, clockTime(r.video?.duration), r.size ? formatBytes(r.size) : null].filter(Boolean).join(' · ')}
       </div>
+      {r.status === 'done' && describeClip(r) && (
+        <div className={`text-[11px] truncate ${r.clip_from === 'most_replayed' ? 'text-violet-300/80' : 'text-slate-500'}`}
+             title={r.clip_from === 'most_replayed'
+               ? "Starts at the 1:30 YouTube viewers replay most (the video's “Most replayed” graph)"
+               : 'No “Most replayed” graph for this video - starts at the top'}>
+          {describeClip(r)}
+        </div>
+      )}
       {r.query && !r.video?.url && <div className="text-[11px] text-slate-500 truncate">“{r.query}”</div>}
     </>
   );

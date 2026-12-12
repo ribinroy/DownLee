@@ -14,7 +14,7 @@ const iso = (secondsAgo: number) => new Date((now - secondsAgo) * 1000).toISOStr
 
 const saved: api.ThemeRecord = {
   id: 3, download_id: 12, movie_dir: '/mnt/To6/Interstellar.2014', query: 'Interstellar 2014 theme song',
-  status: 'done', forced: false, replaced: false, size: 4_000_000, error: null,
+  status: 'done', forced: false, replaced: false, size: 4_000_000, error: null, clip_start: 154, clip_from: 'most_replayed',
   video: { id: 'kpz', title: 'Interstellar Main Theme', url: 'https://www.youtube.com/watch?v=kpz', channel: 'Aura', duration: 244 },
   download: { id: 12, file: 'Interstellar.2014.mkv', status: 'done', downloaded_from: 'vps', deleted: false },
   started_at: iso(316), finished_at: iso(300),
@@ -61,6 +61,7 @@ describe('FolderActivity', () => {
     expect(songs).toHaveLength(2);
     songs.forEach(a => expect(a).toHaveAttribute('href', 'https://www.youtube.com/watch?v=kpz'));
     expect(within(row).getAllByText(/Aura · 4:04 · 3.81 MB/)).toHaveLength(2);
+    expect(within(row).getAllByText('from 2:34 · most replayed')).toHaveLength(2);
     expect(within(row).getByText('Theme saved')).toBeInTheDocument();
     expect(within(row).getByText('took 0:16')).toBeInTheDocument();
     expect(within(row).getAllByText(/5 min ago/)).toHaveLength(2);
@@ -70,6 +71,7 @@ describe('FolderActivity', () => {
 
     const miss = screen.getByText('Obscure').closest('tr')!;
     expect(within(miss).getByText('No video found')).toBeInTheDocument();
+    expect(within(miss).queryByText(/most replayed/)).toBeNull();          // only a saved theme says where it starts
     expect(within(miss).getByText('by hand')).toBeInTheDocument();
     expect(within(miss).getByText('ERROR: nothing')).toBeInTheDocument();
     expect(within(miss).getAllByText('“Obscure movie theme song”')).toHaveLength(2);

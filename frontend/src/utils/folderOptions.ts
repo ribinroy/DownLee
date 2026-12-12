@@ -94,3 +94,10 @@ export function themeBadge(d: { subfolder?: string | null; theme?: Pick<ThemeRec
   if (d.subfolder && d.status === 'done') return { state: 'none', label: 'No theme' };
   return null;
 }
+
+/** "from 2:34 · most replayed" / "from 0:00" - where a saved theme starts. */
+export function describeClip(r: { clip_start?: number | null; clip_from?: string | null }): string | null {
+  if (r.clip_start == null || !r.clip_from) return null;
+  const at = `${Math.floor(r.clip_start / 60)}:${String(Math.floor(r.clip_start % 60)).padStart(2, '0')}`;
+  return r.clip_from === 'most_replayed' ? `from ${at} · most replayed` : `from ${at}`;
+}

@@ -5,12 +5,16 @@ import json
 import os
 import subprocess
 import time
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from backend import movie_folders as mf
+
+# The real ffmpeg cut, kept before the autouse fixture swaps in a copy
+_REAL_CUT = mf._cut
 from backend.web_app.helpers import candidate_file_paths, local_copy_exists
 
 
@@ -451,7 +455,8 @@ def test_the_fetch_reports_the_video_it_took(monkeypatch, tmp_path):
     fake_ytdlp_picking(monkeypatch, ['aaa'])
     detail = {}
     assert mf.fetch_theme(tmp_path / 'Dune', 'Dune.2021.mkv', detail=detail) == 'done'
-    assert detail == {'query': 'Dune 2021 theme song', 'replaced': False, 'size': 3, 'video': {
+    assert detail == {'query': 'Dune 2021 theme song', 'replaced': False, 'size': 3,
+                      'clip_start': 0, 'clip_from': 'start', 'video': {
         'title': 'T aaa', 'url': 'https://youtu.be/abc123', 'id': 'aaa', 'duration': 244, 'channel': 'Chan'}}
 
 
@@ -943,13 +948,117 @@ def test_three_jobs_run_at_once_and_one_folder_never_twice():
     assert order.index('A') < order.index('A2')
 
 
-def test_the_saved_theme_is_cut_to_a_minute_and_a_half_with_a_fade(monkeypatch, tmp_path):
+def test_the_saved_theme_is_cut_to_a_minute_and_a_half_with_a_fade():
+    assert mf._clip_args(0) == ['-t', '90', '-af', 'afade=t=out:st=86:d=4']
+    # Mid-song: seek there and fade in too
+    assert mf._clip_args(154) == ['-ss', '154.00', '-t', '90', '-af',
+                                  'afade=t=in:st=0:d=1.5,afade=t=out:st=86:d=4']
+
+
+# --- the most replayed part -------------------------------------------------
+
+def _hm(values, duration):
+    step = duration / len(values)
+    return [{'start_time': i * step, 'end_time': (i + 1) * step, 'value': v} for i, v in enumerate(values)]
+
+
+def test_the_most_replayed_stretch_not_the_single_top_point():
+    # Interstellar's shape: rising to a climax in the last seconds
+    heat = _hm([i / 99 for i in range(100)], 244)
+    assert mf.most_replayed_start(heat, 244) == 154.0           # 154 + 90 = the end
+    # A hump in the middle
+    hump = _hm([0.1] * 40 + [1.0] * 20 + [0.1] * 40, 300)
+    start = mf.most_replayed_start(hump, 300)
+    assert 60 <= start <= 120 and start + 90 >= 180
+    # Flat: the earliest start wins a tie
+    assert mf.most_replayed_start(_hm([0.5] * 50, 200), 200) == 0.0
+    # Shorter than the clip: from the top
+    assert mf.most_replayed_start(_hm([0.2, 1.0], 80), 80) == 0.0
+
+
+@pytest.mark.parametrize('heat', [None, [], 'junk', [{'nope': 1}], [{'start_time': 'x', 'end_time': 1, 'value': 1}],
+                                  [{'start_time': 5, 'end_time': 5, 'value': 1}]])
+def test_no_or_a_broken_heatmap_is_none(heat):
+    assert mf.most_replayed_start(heat, 300) is None
+
+
+def test_heatmap_parsed_from_ytdlp_output():
+    out = 'DOWNLEE_THEME\tT\thttps://y/1\t200\tC\t1\nDOWNLEE_HEATMAP\t[{"start_time": 0, "end_time": 2, "value": 1}]\n'
+    assert mf._heatmap(out) == [{'start_time': 0, 'end_time': 2, 'value': 1}]
+    assert mf._heatmap('DOWNLEE_HEATMAP\tnull') is None
+    assert mf._heatmap('DOWNLEE_HEATMAP\tNA') is None
+    assert mf._heatmap('') is None
+
+
+def _fake_fetch(monkeypatch, heatmap_line):
     seen = []
 
-    def fake_run(cmd, timeout):
+    def run(cmd, timeout):
         seen.append(cmd)
-        return subprocess.CompletedProcess(cmd, 1, '', 'nothing')
-    monkeypatch.setattr(mf, '_run', fake_run)
-    mf.fetch_theme(tmp_path / 'Dune (2021)')
-    cmd = seen[0]
-    assert cmd[cmd.index('--postprocessor-args') + 1] == 'ExtractAudio:-t 90 -af afade=t=out:st=86:d=4'
+        out = Path(cmd[cmd.index('-o') + 1]).parent
+        (out / 'theme.mp3').write_bytes(b'FULL')
+        return SimpleNamespace(returncode=0, stderr='',
+                               stdout=f'DOWNLEE_THEME\tT\thttps://y/1\t244\tC\tid1\n{heatmap_line}\n')
+    monkeypatch.setattr(mf, '_run', run)
+    return seen
+
+
+def test_the_theme_starts_at_the_most_replayed_part(monkeypatch, tmp_path, movie_worker):
+    heat = json.dumps(_hm([i / 99 for i in range(100)], 244))
+    seen = _fake_fetch(monkeypatch, f'DOWNLEE_HEATMAP\t{heat}')
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'Interstellar (2014)', detail=detail) == 'done'
+    assert movie_worker.cuts == [154.0]
+    assert detail['clip_start'] == 154.0 and detail['clip_from'] == 'most_replayed'
+    assert 'after_move:DOWNLEE_HEATMAP\t%(heatmap)j' in seen[0]
+    assert '--postprocessor-args' not in seen[0]                 # the full song is downloaded, then cut
+
+
+def test_no_heatmap_or_a_failed_cut_starts_at_zero(monkeypatch, tmp_path, movie_worker):
+    _fake_fetch(monkeypatch, 'DOWNLEE_HEATMAP\tnull')
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'A (2001)', detail=detail) == 'done'
+    assert movie_worker.cuts == [0] and detail['clip_from'] == 'start' and detail['clip_start'] == 0
+
+    # The cut from the replayed part fails: from 0:00 instead
+    heat = json.dumps(_hm([i / 99 for i in range(100)], 244))
+    _fake_fetch(monkeypatch, f'DOWNLEE_HEATMAP\t{heat}')
+    cuts = []
+
+    def flaky(source, target, start):
+        cuts.append(start)
+        if start:
+            return False
+        target.write_bytes(b'CLIP')
+        return True
+    monkeypatch.setattr(mf, '_cut', flaky)
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'B (2002)', detail=detail) == 'done'
+    assert cuts == [154.0, 0] and detail['clip_from'] == 'start'
+    assert (tmp_path / 'B (2002)' / 'theme.mp3').read_bytes() == b'CLIP'
+
+    # ffmpeg failing outright keeps the whole song rather than nothing
+    monkeypatch.setattr(mf, '_cut', lambda *a: False)
+    assert mf.fetch_theme(tmp_path / 'C (2003)') == 'done'
+    assert (tmp_path / 'C (2003)' / 'theme.mp3').read_bytes() == b'FULL'
+
+
+def test_the_clip_is_logged(db, tmp_path, monkeypatch, movie_worker):
+    heat = json.dumps(_hm([i / 99 for i in range(100)], 244))
+    _fake_fetch(monkeypatch, f'DOWNLEE_HEATMAP\t{heat}')
+    mf._theme_job(str(tmp_path / 'Interstellar (2014)'))
+    row = db.get_theme_downloads()['items'][0]
+    assert row['clip_start'] == 154.0 and row['clip_from'] == 'most_replayed'
+
+
+@pytest.mark.skipif(not shutil.which('ffmpeg') or not shutil.which('ffprobe'), reason='needs ffmpeg')
+def test_the_real_cut(tmp_path):
+    full = tmp_path / 'full.mp3'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=200',
+                    '-c:a', 'libmp3lame', str(full)], check=True)
+    out = tmp_path / 'clip.mp3'
+    assert _REAL_CUT(full, out, 100)
+    length = float(subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0',
+                                   str(out)], capture_output=True, text=True).stdout)
+    assert 89 <= length <= 91
+    assert not _REAL_CUT(tmp_path / 'missing.mp3', tmp_path / 'x.mp3', 0)

@@ -194,7 +194,8 @@ Note: legacy `labels`/`source_labels` tables and `downloads.label_id` may still 
 **`theme_downloads`** - One row per theme-song fetch (movie folders; see *Movie folders & theme songs*)
 - `id` (PK), `download_id` (the download it belongs to; NULL when none is known), `movie_dir`, `query` (the search, or the picked URL)
 - `status` (`running` | `done` | `not_found` | `failed` | `no_title` | `error` | `cancelled`), `forced` (fetch again / picked by hand), `replaced`
-- `video_id`, `video_title`, `video_url`, `video_channel`, `duration` (s), `size` (bytes of theme.mp3), `error` (yt-dlp's last lines)
+- `video_id`, `video_title`, `video_url`, `video_channel`, `duration` (s, the video's), `size` (bytes of theme.mp3), `error` (yt-dlp's last lines)
+- `clip_start` (s into the video theme.mp3 starts), `clip_from` (`most_replayed` - YouTube's replay heatmap - or `start`)
 - `started_at`, `finished_at`; a log - never soft-deleted
 
 **`speed_tests`** - One row per speed-test run (see *Network speed tests*)
@@ -1182,10 +1183,19 @@ is the transport.
   quality tags stripped, cut at the year), keeps the first result of 30 s -
   10 min (`--match-filter`, `--max-downloads 1`), extracts mp3 into a hidden
   `.theme-*` temp folder and moves `theme.mp3` into the movie folder - the
-  name Plex/Jellyfin play as theme music. The mp3 is **cut to 90 s with a
-  4 s fade-out** (`THEME_CLIP_SECONDS`/`THEME_FADE_SECONDS`, passed as
-  `--postprocessor-args ExtractAudio:-t 90 -af afade=...`; the video picked
-  may be longer - the history shows its own length). A folder that already has one is
+  name Plex/Jellyfin play as theme music. The mp3 is **cut to 90 s
+  (`THEME_CLIP_SECONDS`) from the most replayed part**: the run also prints
+  the video's YouTube "Most replayed" heatmap (`--print
+  after_move:DOWNLEE_HEATMAP\t%(heatmap)j`, no extra request), and
+  `most_replayed_start()` picks the 90 s window with the most replays x
+  overlap - *not* the single top point, which is often the last seconds
+  (people skip to the climax: on the Interstellar theme the top point is
+  241-244 s, the best window 154-244 s). `_cut()` (ffmpeg, separate so tests
+  fake it) makes the clip with a 1.5 s fade-in when it starts mid-song and a
+  4 s fade-out. **No heatmap** (small videos have none), a broken one, or a
+  failed cut -> from 0:00; ffmpeg failing outright keeps the whole song.
+  The row records `clip_start` + `clip_from` (`most_replayed` | `start`),
+  shown in the history as "from 2:34 · most replayed". A folder that already has one is
   skipped; a search that found nothing isn't repeated for 6 h (`_failed`, in
   memory).
 - **When it runs**: the handlers call `download_event(message_id,
@@ -1274,7 +1284,7 @@ is the transport.
   `POST .../sync-themes` `{path}` -> `{themes, started, ...activity}`,
   `POST .../stop` -> `{cancelled, stopped, ...activity}`.
 - Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
-  recorder, so no test starts a thread that outlives its database or a real
+  recorder and `_cut` for a copy (`worker.cuts` records the starts), so no test starts a thread that outlives its database or a real
   yt-dlp search; `_run` is faked where a theme fetch is exercised.
 
 ## Logging

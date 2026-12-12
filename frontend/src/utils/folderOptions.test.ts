@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { organizeSummary, describeJob, clockTime, ago, baseName, describeTheme, downloadLink, themeBadge } from './folderOptions';
+import { organizeSummary, describeJob, clockTime, ago, baseName, describeTheme, downloadLink, themeBadge, describeClip } from './folderOptions';
 import type { FolderJob } from '../api';
 
 const plan = (moved: number, themes: number, skipped: { path: string; reason: string }[] = []) => ({
@@ -96,5 +96,14 @@ describe('theme rows and the badge', () => {
     expect(themeBadge({ subfolder: 'A', status: 'downloading' })).toBeNull();
     expect(themeBadge({})).toBeNull();
     expect(themeBadge({ theme: { status: 'cancelled' } })!.state).toBe('none');
+  });
+});
+
+describe('describeClip', () => {
+  it('says where the theme starts and why', () => {
+    expect(describeClip({ clip_start: 154, clip_from: 'most_replayed' })).toBe('from 2:34 · most replayed');
+    expect(describeClip({ clip_start: 0, clip_from: 'start' })).toBe('from 0:00');
+    expect(describeClip({ clip_start: null, clip_from: null })).toBeNull();
+    expect(describeClip({})).toBeNull();
   });
 });

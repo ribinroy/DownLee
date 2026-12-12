@@ -45,7 +45,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from backend.utils import ytdlp_tool_args
+from backend.utils import find_tool, ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
 
@@ -227,12 +227,88 @@ def _ytdlp_path():
     return YtdlpDownloader.YTDLP_PATH
 
 
-def _clip_args() -> str:
-    """ffmpeg output options for ExtractAudio: the first THEME_CLIP_SECONDS,
-    fading out over the last THEME_FADE_SECONDS (a shorter song ends before
-    the fade starts and is left whole)."""
-    start = THEME_CLIP_SECONDS - THEME_FADE_SECONDS
-    return f'-t {THEME_CLIP_SECONDS} -af afade=t=out:st={start}:d={THEME_FADE_SECONDS}'
+THEME_FADE_IN_SECONDS = 1.5
+
+
+def _clip_args(start: float = 0) -> list:
+    """ffmpeg options cutting THEME_CLIP_SECONDS from `start`, fading out over
+    the last THEME_FADE_SECONDS - and in, when it starts mid-song (a shorter
+    song ends before the fade-out starts and is left whole)."""
+    fade_out = f'afade=t=out:st={THEME_CLIP_SECONDS - THEME_FADE_SECONDS}:d={THEME_FADE_SECONDS}'
+    filters = ([f'afade=t=in:st=0:d={THEME_FADE_IN_SECONDS}'] if start > 0 else []) + [fade_out]
+    return (['-ss', f'{start:.2f}'] if start > 0 else []) + ['-t', str(THEME_CLIP_SECONDS), '-af', ','.join(filters)]
+
+
+def most_replayed_start(heatmap, duration=None, window: float = None):
+    """Where the THEME_CLIP_SECONDS stretch with the most replays starts, from
+    YouTube's "Most replayed" heatmap ([{start_time, end_time, value}]) - or
+    None when there is no usable heatmap.
+
+    Not simply the top point: that is often the last seconds (people skip to
+    the climax), which would make a 3-second theme. Every window starting at
+    a heatmap point is scored by replays x overlap, and the best one wins."""
+    window = THEME_CLIP_SECONDS if window is None else window
+    try:
+        points = [(float(p['start_time']), float(p['end_time']), float(p['value']))
+                  for p in heatmap or [] if p and p.get('value') is not None]
+    except (TypeError, ValueError, KeyError, AttributeError):
+        return None
+    points = [p for p in points if p[1] > p[0]]
+    if not points:
+        return None
+    end = max(float(duration or 0), max(p[1] for p in points))
+    if end <= window:
+        return 0.0                          # the whole song fits
+
+    def score(start):
+        stop = start + window
+        return sum(max(0.0, min(stop, e) - max(start, s)) * v for s, e, v in points)
+
+    starts = sorted({s for s, _e, _v in points if s + window <= end + 0.01} | {0.0, end - window})
+    best = max(starts, key=lambda s: (score(s), -s))    # a tie goes to the earlier start
+    return round(max(0.0, best), 2)
+
+
+def _heatmap(stdout: str):
+    for line in (stdout or '').splitlines():
+        if line.startswith('DOWNLEE_HEATMAP\t'):
+            try:
+                return json.loads(line.split('\t', 1)[1])
+            except ValueError:
+                return None
+    return None
+
+
+def _cut(source: Path, target: Path, start: float) -> bool:
+    """theme.mp3 from the full download: THEME_CLIP_SECONDS from `start`,
+    with the fades. Separate so the tests can fake ffmpeg."""
+    ffmpeg = find_tool('ffmpeg') or 'ffmpeg'
+    cmd = [ffmpeg, '-y', '-v', 'error', '-nostdin', '-i', str(source), *_clip_args(start),
+           '-c:a', 'libmp3lame', '-q:a', '0', str(target)]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.warning(f"[theme] ffmpeg could not cut {source}: {e}")
+        return False
+    if result.returncode != 0 or not target.exists() or target.stat().st_size == 0:
+        logger.warning(f"[theme] ffmpeg could not cut {source} from {start}s: {_tail(result.stderr)}")
+        return False
+    return True
+
+
+def _clip(full: Path, heatmap, duration, detail: dict) -> Path:
+    """Cut the theme from the most replayed stretch, else from 0:00; the
+    full song as a last resort (ffmpeg failing twice). -> the file to keep."""
+    start = most_replayed_start(heatmap, duration)
+    out = full.with_name('clip.mp3')
+    if start is not None and _cut(full, out, start):
+        detail['clip_start'], detail['clip_from'] = start, 'most_replayed'
+        return out
+    if _cut(full, out, 0):
+        detail['clip_start'], detail['clip_from'] = 0.0, 'start'
+        return out
+    detail['clip_start'], detail['clip_from'] = 0.0, 'start'
+    return full
 
 
 class Cancelled(Exception):
@@ -280,6 +356,8 @@ def _kill_running() -> int:
 # yt-dlp prints this once the mp3 is in place, so the activity view can say
 # which video was taken. Tab-separated: none of the fields can hold a tab.
 _PICKED = 'DOWNLEE_THEME\t%(title)s\t%(webpage_url)s\t%(duration)s\t%(channel)s\t%(id)s'
+# ...and YouTube's "Most replayed" heatmap, as JSON ("null" when the video has none)
+_HEATMAP = 'DOWNLEE_HEATMAP\t%(heatmap)j'
 
 
 def _picked(stdout: str):
@@ -349,9 +427,9 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
             _ytdlp_path(), *source,
             '--max-downloads', '1', '--no-playlist', '--no-mtime',
             '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-            '--postprocessor-args', f'ExtractAudio:{_clip_args()}',
             *ytdlp_tool_args(), '--socket-timeout', '30',
             '--print', f'after_move:{_PICKED}',
+            '--print', f'after_move:{_HEATMAP}',
             '-o', str(tmp / 'theme.%(ext)s'),
         ]
         try:
@@ -364,6 +442,8 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
             detail['video'] = _picked(result.stdout)
         got = tmp / THEME_NAME
         if got.exists() and got.stat().st_size > 0:
+            got = _clip(got, _heatmap(result.stdout) if result is not None else None,
+                        (detail.get('video') or {}).get('duration'), detail)
             detail['replaced'] = target.exists()
             os.replace(got, target)
             detail['size'] = target.stat().st_size
@@ -788,7 +868,8 @@ def _theme_job(movie_dir, name=None, force=False, download_id=None, url=None):
         row['id'], status=status, query=detail.get('query'), replaced=bool(detail.get('replaced')),
         video_id=video.get('id'), video_title=(video.get('title') or None) and video['title'][:500],
         video_url=video.get('url'), video_channel=video.get('channel'), duration=video.get('duration'),
-        size=detail.get('size'), error=detail.get('error'), finished_at=datetime.utcnow())
+        size=detail.get('size'), clip_start=detail.get('clip_start'), clip_from=detail.get('clip_from'),
+        error=detail.get('error'), finished_at=datetime.utcnow())
     _emit_theme(download_id, row)
     return {'status': status, 'theme_id': row['id'], 'download_id': download_id, **detail}
 

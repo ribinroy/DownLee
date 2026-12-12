@@ -1758,6 +1758,9 @@ export interface ThemeRecord {
   replaced: boolean;
   video: { id: string | null; title: string | null; url: string | null; channel: string | null; duration: number | null } | null;
   size: number | null;
+  /** Where in the video theme.mp3 starts (s), and why - YouTube's "Most replayed" heatmap or the top. */
+  clip_start?: number | null;
+  clip_from?: 'most_replayed' | 'start' | null;
   error: string | null;
   started_at: string | null;
   finished_at: string | null;

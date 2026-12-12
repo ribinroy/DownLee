@@ -428,6 +428,10 @@ class ThemeDownload(Base):
     video_channel = Column(String(300), nullable=True)
     duration = Column(Integer, nullable=True)    # seconds
     size = Column(BigInteger, nullable=True)     # bytes of theme.mp3
+    # Where in the video theme.mp3 starts (s) and why: 'most_replayed' (YouTube's
+    # replay heatmap) or 'start' (no heatmap, or it couldn't be used)
+    clip_start = Column(Float, nullable=True)
+    clip_from = Column(String(20), nullable=True)
     error = Column(Text, nullable=True)
     started_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
     finished_at = Column(DateTime, nullable=True)
@@ -445,6 +449,8 @@ class ThemeDownload(Base):
             'video': {'id': self.video_id, 'title': self.video_title, 'url': self.video_url,
                       'channel': self.video_channel, 'duration': self.duration} if self.video_url else None,
             'size': self.size,
+            'clip_start': self.clip_start,
+            'clip_from': self.clip_from,
             'error': self.error,
             'started_at': f"{self.started_at.isoformat()}Z" if self.started_at else None,
             'finished_at': f"{self.finished_at.isoformat()}Z" if self.finished_at else None,
@@ -563,6 +569,13 @@ class DatabaseManager:
                 conn.commit()
             if 'subfolder' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN subfolder VARCHAR(500)'))
+                conn.commit()
+            theme_columns = [c['name'] for c in inspector.get_columns('theme_downloads')]
+            if 'clip_start' not in theme_columns:
+                conn.execute(text('ALTER TABLE theme_downloads ADD COLUMN clip_start FLOAT'))
+                conn.commit()
+            if 'clip_from' not in theme_columns:
+                conn.execute(text('ALTER TABLE theme_downloads ADD COLUMN clip_from VARCHAR(20)'))
                 conn.commit()
             if 'file_status' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN file_status TEXT'))
@@ -1263,7 +1276,8 @@ class DatabaseManager:
     # --- Theme downloads (movie_folders) -----------------------------------
 
     THEME_FIELDS = ('download_id', 'movie_dir', 'query', 'status', 'forced', 'replaced', 'video_id',
-                    'video_title', 'video_url', 'video_channel', 'duration', 'size', 'error', 'finished_at')
+                    'video_title', 'video_url', 'video_channel', 'duration', 'size', 'clip_start', 'clip_from',
+                    'error', 'finished_at')
 
     def add_theme_download(self, movie_dir, **fields):
         session = self.get_session()

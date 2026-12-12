@@ -182,6 +182,15 @@ def movie_worker(monkeypatch):
     worker = _RecordingWorker()
     monkeypatch.setattr(movie_folders, '_worker', worker)
     movie_folders._failed.clear()
+    # The fake yt-dlp runs write a few bytes, not an mp3: ffmpeg's cut is
+    # faked as a copy (the real one has its own test)
+    worker.cuts = []
+
+    def fake_cut(source, target, start):
+        worker.cuts.append(start)
+        target.write_bytes(source.read_bytes())
+        return True
+    monkeypatch.setattr(movie_folders, '_cut', fake_cut)
     return worker
 
 
