@@ -30,6 +30,7 @@ vi.mock('../components/UsersSettings', () => ({ UsersSettings: () => <div data-t
 vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () => <div data-testid="panel-renaming" /> }));
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
+vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
 vi.mock('../components/SessionsSettings', () => ({
   SessionsSettings: ({ onSignedOut }: { onSignedOut: () => void }) => <button data-testid="panel-sessions" onClick={onSignedOut}>sign out everywhere</button>,
 }));
@@ -98,6 +99,7 @@ describe('SettingsPage - tab routing', () => {
       expect(current()).toContain(label);
     };
     expectTab('Sources', 'sources', 'panel-sources');
+    expectTab('Folders', 'folders', 'panel-folders');
     expectTab('Renaming', 'renaming', 'panel-renaming');
     expectTab('Telegram', 'telegram', 'panel-telegram');
     expectTab('Queries', 'queries', 'panel-queries');
@@ -303,7 +305,7 @@ describe('SettingsPage - hidden tabs', () => {
     renderAt('/settings/vps');
     expect(screen.queryByTestId('panel-vps')).toBeNull();
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/sources'));
-    expect(screen.getByTestId('panel-sources')).toBeInTheDocument();
+    expect(await screen.findByTestId('panel-sources')).toBeInTheDocument();   // one render after the URL
     expect(screen.queryByTestId('panel-vps')).toBeNull();
   });
 
@@ -322,7 +324,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(11);
+    expect(switches).toHaveLength(12);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -330,7 +332,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'sources', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network']);
+      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });

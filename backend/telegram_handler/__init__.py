@@ -514,6 +514,9 @@ class TelegramDownloader:
             if error:
                 data['error'] = error
             socketio.emit('download:status', data)
+        if status == 'done':
+            from backend.movie_folders import download_event
+            download_event(message_id, 'done')
 
     def emit_new_download(self, download: dict):
         """Emit new download added event (message_id already stringified in to_dict)"""
@@ -619,6 +622,11 @@ class TelegramDownloader:
         folder = spec_folder(spec, DOWNLOAD_DIR / kind)
         folder.mkdir(parents=True, exist_ok=True)
 
+        # A movie in a folder of its own keeps writing there, whatever the
+        # folder's option says now (the choice is on the record).
+        if download.get('subfolder'):
+            folder = folder / download['subfolder']
+            folder.mkdir(parents=True, exist_ok=True)
         path = folder / filename
 
         entry = {
@@ -629,6 +637,8 @@ class TelegramDownloader:
 
         task = asyncio.create_task(self.safe_download(msg, str(path), entry, is_restart=True))
         self.download_tasks[message_id] = task
+        from backend.movie_folders import download_event
+        download_event(message_id, 'start')
 
         # Start background metadata extraction for video files
         if is_video_file(filename):
@@ -663,7 +673,8 @@ class TelegramDownloader:
             duration = file_meta.get('duration') if isinstance(file_meta, dict) else None
             if duration:
                 filename = download.get('file')
-                file_path = find_file(filename, download.get('downloaded_from'))
+                file_path = find_file(filename, download.get('downloaded_from'),
+                                      subfolder=download.get('subfolder'))
                 if file_path:
                     await generate_thumbnails(download.get('id'), str(file_path), duration)
 
@@ -714,6 +725,7 @@ class TelegramDownloader:
                     last_emit = 0
 
                     mode = 'ab' if resume_offset > 0 else 'wb'
+                    partial.parent.mkdir(parents=True, exist_ok=True)
                     with open(path, mode) as f:
                         async for chunk in self.client.iter_download(
                             event.media,
@@ -830,7 +842,11 @@ class TelegramDownloader:
         # its final name from the first byte - nothing to rename afterwards.
         from backend.rename import rename_for_download
         filename = rename_for_download(filename, 'telegram')
-        path = folder / filename
+        # A movie gets a folder of its own when its destination asks for it
+        # (backend/movie_folders.py) - decided now and kept on the record.
+        from backend.movie_folders import movie_subfolder
+        subfolder = movie_subfolder(folder, filename)
+        path = (folder / subfolder / filename) if subfolder else (folder / filename)
 
         # Extract author info (username:id) from the sender
         author = None
@@ -861,10 +877,13 @@ class TelegramDownloader:
             author=author,
             chat_id=event.chat_id,
             queue_position=position,
+            subfolder=subfolder,
         ))
 
         # Emit new download event
         self.emit_new_download(new_download)
+        from backend.movie_folders import download_event
+        download_event(event.id, 'start')
 
         if not started:
             # The queue starts it later through restart_download(), which

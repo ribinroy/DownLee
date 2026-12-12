@@ -24,6 +24,11 @@ export interface DeletedUpdate {
   message_id: string;  // String to avoid JS precision loss
 }
 
+export interface ThemeUpdate {
+  message_id: string;
+  theme: import('./index').ThemeRecord;
+}
+
 export interface FileCountUpdate {
   message_id: string;
   file_count: number;
@@ -42,6 +47,8 @@ export interface SocketHandlers {
   onMeta: (data: MetaUpdate) => void;
   /** A VPS folder pull counted its files. */
   onFileCount?: (data: FileCountUpdate) => void;
+  /** A movie's theme song started, finished or failed (movie folders). */
+  onTheme?: (data: ThemeUpdate) => void;
   onStats: (data: Stats) => void;
   /** The download queue changed (limits, order, or who is waiting). */
   onQueueChanged?: () => void;
@@ -78,6 +85,7 @@ export function connectSocket(handlers: SocketHandlers): Socket {
   socket.on('download:deleted', handlers.onDeleted);
   socket.on('download:meta', handlers.onMeta);
   if (handlers.onFileCount) socket.on('download:files', handlers.onFileCount);
+  if (handlers.onTheme) socket.on('download:theme', handlers.onTheme);
   socket.on('stats', handlers.onStats);
   if (handlers.onQueueChanged) socket.on('queue:changed', handlers.onQueueChanged);
 

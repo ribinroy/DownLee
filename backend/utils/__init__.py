@@ -2,6 +2,7 @@
 Utility functions for DownLee
 """
 import os
+import shutil
 import json
 import base64
 import hashlib
@@ -169,3 +170,33 @@ def get_media_folder(mime_type):
         elif mime_type.startswith("video/"):
             return "Videos"
     return "Documents"
+
+
+# The service runs with PATH = the venv's bin only, so a bare "node" or
+# "ffmpeg" handed to yt-dlp is not found there: YouTube extraction loses its
+# JS runtime and -x / format merging fail with "ffmpeg not found".
+_TOOL_DIRS = ('/usr/local/bin', '/usr/bin', '/bin', '/snap/bin')
+
+
+def find_tool(name):
+    """Absolute path of a system tool, looked up past a trimmed PATH; None
+    if it isn't installed."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in _TOOL_DIRS:
+        candidate = os.path.join(d, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def ytdlp_tool_args():
+    """yt-dlp flags naming its JS runtime and ffmpeg by absolute path."""
+    args = []
+    node = find_tool('node')
+    args += ['--js-runtimes', f'node:{node}' if node else 'node']
+    ffmpeg = find_tool('ffmpeg')
+    if ffmpeg:
+        args += ['--ffmpeg-location', ffmpeg]
+    return args

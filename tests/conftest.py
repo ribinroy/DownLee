@@ -143,6 +143,57 @@ def _fast_bcrypt(monkeypatch):
     monkeypatch.setattr(database.User, 'BCRYPT_ROUNDS', 4, raising=False)
 
 
+class _RecordingWorker:
+    """Stands in for movie_folders' background worker: records what would
+    have run instead of starting a thread that could outlive the test (and
+    its database) or start a real yt-dlp search."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, key, fn, *args, **info):
+        if any(k == key for k, _f, _a in self.jobs):
+            return False
+        self.jobs.append((key, fn, args))
+        return True
+
+    def cancel(self):
+        dropped = [j for j in self.jobs if j[0][0] != 'event']
+        self.jobs = [j for j in self.jobs if j[0][0] == 'event']
+        return {'cancelled': len(dropped), 'stopped': False}
+
+    def snapshot(self):
+        return {'current': None, 'running': [], 'recent': [],
+                'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
+
+    def keys(self):
+        return [k for k, _f, _a in self.jobs]
+
+    def run_all(self):
+        """Run what was queued, including what those jobs queue in turn."""
+        while self.jobs:
+            _key, fn, args = self.jobs.pop(0)
+            fn(*args)
+
+
+@pytest.fixture(autouse=True)
+def movie_worker(monkeypatch):
+    from backend import movie_folders
+    worker = _RecordingWorker()
+    monkeypatch.setattr(movie_folders, '_worker', worker)
+    movie_folders._failed.clear()
+    # The fake yt-dlp runs write a few bytes, not an mp3: ffmpeg's cut is
+    # faked as a copy (the real one has its own test)
+    worker.cuts = []
+
+    def fake_cut(source, target, start):
+        worker.cuts.append(start)
+        target.write_bytes(source.read_bytes())
+        return True
+    monkeypatch.setattr(movie_folders, '_cut', fake_cut)
+    return worker
+
+
 @pytest.fixture(autouse=True)
 def _reset_login_limiter():
     """The login limiter is a process-global singleton keyed by IP+username,

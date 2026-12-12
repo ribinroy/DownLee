@@ -27,6 +27,9 @@ export const qk = {
   users: () => ['users'] as const,
   botQueries: () => ['bot', 'queries'] as const,
   renameRules: () => ['rename-rules'] as const,
+  folderOptions: (includeHidden: boolean) => ['settings', 'folders', includeHidden] as const,
+  folderActivity: () => ['settings', 'folders-activity'] as const,
+  themeHistory: (limit: number, status: string, search: string) => ['settings', 'themes', limit, status, search] as const,
 
   vpsConfig: () => ['vps', 'config'] as const,
   vpsFolders: () => ['vps', 'folders'] as const,

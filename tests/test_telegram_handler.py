@@ -714,6 +714,17 @@ async def download(tg, ev):
     return task
 
 
+def test_a_movie_is_written_into_a_folder_of_its_own(tg, db, sio, web, tmp_path, movie_worker):
+    from backend import movie_folders as mf
+    mf.set_options(tmp_path / 'downloads' / 'Videos', movie_folders=True)
+    ev = FakeEvent(tg.client, data=b'0123456789abcdef', name='Dune.2021.mp4')
+    run(download(tg, ev))
+    assert (tmp_path / 'downloads' / 'Videos' / 'Dune.2021' / 'Dune.2021.mp4').read_bytes() == b'0123456789abcdef'
+    rec = row(db, ev)
+    assert rec['status'] == 'done' and rec['subfolder'] == 'Dune.2021'
+    assert movie_worker.keys() == [('event', str(ev.id), 'start'), ('event', str(ev.id), 'done')]
+
+
 def test_a_video_attachment_is_downloaded_and_reported(tg, db, sio, web, tmp_path):
     ev = FakeEvent(tg.client, data=b'0123456789abcdef', name='Clip.mp4')
     run(download(tg, ev))
@@ -965,7 +976,7 @@ def test_post_restart_meta_fills_in_what_is_missing(tg, db, monkeypatch):
         return 4
     monkeypatch.setattr('backend.file_meta.extract_and_store_meta', extract)
     monkeypatch.setattr('backend.file_meta.generate_thumbnails', thumbs)
-    monkeypatch.setattr('backend.file_meta.find_file', lambda name, source=None: f'/media/{name}')
+    monkeypatch.setattr('backend.file_meta.find_file', lambda name, source=None, subfolder=None: f'/media/{name}')
     rec = db.add_download(file='v.mp4', status='done', message_id=21)
 
     async def finished():

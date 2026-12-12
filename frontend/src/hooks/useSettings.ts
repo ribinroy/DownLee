@@ -7,7 +7,9 @@ import {
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
   reorderRenameRules, testRenameRules, applyRenameRules,
-  type RenameRuleInput,
+  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder, fetchFolderActivity, refetchTheme, searchThemes, syncThemes, stopFolderJobs, fetchThemeHistory,
+  type ThemeTarget, type ThemeHistoryFilter,
+  type RenameRuleInput, type FolderOptions, type DestinationFolder,
 } from '../api';
 import { qk } from '../api/queryKeys';
 
@@ -230,5 +232,104 @@ export function useSaveJobSchedule() {
     mutationFn: (vars: { jobId: string; update: { enabled?: boolean; time?: string; days?: number[] } }) =>
       saveJobSchedule(vars.jobId, vars.update),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobSchedules() }),
+  });
+}
+
+// --- Folder options (movie folders + theme songs) ---
+export function useFolderOptions(includeHidden: boolean) {
+  return useQuery({
+    queryKey: qk.folderOptions(includeHidden),
+    queryFn: () => fetchFolderOptions(includeHidden),
+  });
+}
+
+/** Saved on flip, applied optimistically so the switch doesn't lag; the
+ *  server's answer (which couples the options - a theme needs a movie
+ *  folder) then wins. */
+export function useSaveFolderOptions() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { path: string; changes: Partial<FolderOptions> }) =>
+      saveFolderOptions(vars.path, vars.changes),
+    onMutate: async ({ path, changes }) => {
+      await qc.cancelQueries({ queryKey: ['settings', 'folders'] });
+      const snapshots = qc.getQueriesData<{ folders: DestinationFolder[] }>({ queryKey: ['settings', 'folders'] });
+      qc.setQueriesData<{ folders: DestinationFolder[] }>({ queryKey: ['settings', 'folders'] }, old => old && {
+        folders: old.folders.map(f => (f.path === path ? { ...f, options: { ...f.options, ...changes } } : f)),
+      });
+      return { snapshots };
+    },
+    onError: (_e, _v, ctx) => ctx?.snapshots.forEach(([key, data]) => qc.setQueryData(key, data)),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['settings', 'folders'] }),
+  });
+}
+
+export function usePreviewOrganizeFolder() {
+  return useMutation({ mutationFn: (path: string) => previewOrganizeFolder(path) });
+}
+
+/** The movie-folders worker: polled every 2s while something runs or
+ *  waits, every 15s otherwise (a download starting is what wakes it). */
+export function useFolderActivity() {
+  return useQuery({
+    queryKey: qk.folderActivity(),
+    queryFn: fetchFolderActivity,
+    staleTime: 0,
+    refetchInterval: q => (q.state.data && (q.state.data.current || q.state.data.queued.length) ? 2000 : 15000),
+  });
+}
+
+/** Fetch a theme again, or take a picked video (`url`). The worker's new
+ *  state comes back with the answer and goes straight into the cache. */
+export function useRefetchTheme() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { target: ThemeTarget; url?: string }) => refetchTheme(vars.target, vars.url),
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** Sync themes: queue the missing ones of a folder. */
+export function useSyncThemes() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (path: string) => syncThemes(path),
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** Stop: empty the worker's line and kill what runs. */
+export function useStopFolderJobs() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => stopFolderJobs(),
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** YouTube candidates to pick a theme from. */
+export function useSearchThemes() {
+  return useMutation({
+    mutationFn: (vars: { target: ThemeTarget; query?: string }) => searchThemes(vars.target, vars.query),
+  });
+}
+
+/** The theme_downloads table, newest first. Polled while a fetch runs. */
+export function useThemeHistory(limit: number, status: ThemeHistoryFilter, search: string, live: boolean) {
+  return useQuery({
+    queryKey: qk.themeHistory(limit, status, search),
+    queryFn: () => fetchThemeHistory({ limit, status, search }),
+    staleTime: 0,
+    placeholderData: prev => prev,
+    refetchInterval: live ? 3000 : 30000,
   });
 }

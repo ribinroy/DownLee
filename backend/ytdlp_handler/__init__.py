@@ -16,6 +16,7 @@ from backend.database import get_db, generate_uuid
 from backend.web_app import get_socketio
 from backend import metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
+from backend.utils import ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
 
@@ -74,7 +75,7 @@ class YtdlpDownloader:
                 '--dump-json',
                 '--no-download',
                 '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                '--js-runtimes', 'node',  # Use Node.js for YouTube JS extraction
+                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
             ]
             cmd.extend(self._get_cookie_args())
             cmd.append(url)
@@ -215,6 +216,9 @@ class YtdlpDownloader:
             if error:
                 data['error'] = error
             socketio.emit('download:status', data)
+        if status == 'done':
+            from backend.movie_folders import download_event
+            download_event(message_id, 'done')
 
     def emit_new_download(self, download: dict):
         """Emit new download added event"""
@@ -329,6 +333,11 @@ class YtdlpDownloader:
         from backend.utils import resolve_spec, spec_folder
         spec = resolve_spec(source)
         output_dir = spec_folder(spec, DOWNLOAD_DIR / "Videos")
+        # A movie in a folder of its own (backend/movie_folders.py), decided
+        # when the download was created - a resume lands in the same place.
+        record = db.get_download_by_message_id(message_id) or {}
+        if record.get('subfolder'):
+            output_dir = output_dir / record['subfolder']
         output_dir.mkdir(parents=True, exist_ok=True)
         print(f"[yt-dlp] Output folder: {output_dir}")
 
@@ -354,7 +363,7 @@ class YtdlpDownloader:
                 '-o', output_template,
                 '--no-mtime',  # Don't set file modification time
                 '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                '--js-runtimes', 'node',  # Use Node.js for YouTube JS extraction
+                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
                 # Without a socket timeout a dropped uplink leaves the read
                 # blocking on a dead socket: no output, no error, a download
                 # that just sits at 47% forever. Fail the read instead and let
@@ -552,6 +561,10 @@ class YtdlpDownloader:
         from pathlib import Path as _Path
         filename = rename_for_download(f"{title}.{ext or 'mp4'}", domain)
         filename_base = _Path(filename).stem
+        # A movie gets a folder of its own when its destination asks for it.
+        from backend.movie_folders import movie_subfolder
+        from backend.utils import resolve_spec, spec_folder
+        subfolder = movie_subfolder(spec_folder(resolve_spec(domain), DOWNLOAD_DIR / "Videos"), filename)
 
         # Add to database - running, or waiting its turn in the download queue
         from backend.download_queue import admit
@@ -570,7 +583,10 @@ class YtdlpDownloader:
             author=author,
             queue_position=position,
             format_id=format_id,
+            subfolder=subfolder,
         ))
+        from backend.movie_folders import download_event
+        download_event(message_id, 'start')
 
         # Emit new download event
         self.emit_new_download(new_download)

@@ -76,12 +76,13 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
 |  |- utils/__init__.py             # Helpers (resolve_spec, encryption, MIME types)
 |  |- files.py                      # Filesystem service for the file explorer (mounts, listing, ops, thumbs)
+|  |- movie_folders.py              # Per-destination-folder movie folders (ABC.mp4 -> ABC/ABC.mp4) + theme.mp3 via yt-dlp
 |  |- remote_files.py               # The VPS as a second explorer drive, over SFTP (`vps:` paths)
 |  |- file_transfers.py             # Background copy/move jobs for the explorer (progress, cancel)
 |  |- jobs.py                       # Maintenance job bodies + schedule store + JobScheduler thread
@@ -129,6 +130,11 @@ Main Thread
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
+|        |- FolderSettings.tsx      # Settings → Folders: movie folders / theme song / existing files per destination
+|        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
+|        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
+|        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
+|        |- ThemePlayButton.tsx     # ▶ a saved theme.mp3 (one page-wide Audio)
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
@@ -154,6 +160,7 @@ Main Thread
 - `file_count` (files in a VPS folder pull - e.g. a multi-file torrent - set when the transfer plans its work, backfilled by the `check_files` job for older pulls; NULL for a single file)
 - `file_status` (JSON object `{path: 'paused'|'skipped'}` - per-file decisions in a VPS folder pull, paths relative to the pull's top folder; a file with no entry is fetched normally, and every run - resume, retry, queue start - honours it. Replaced the older `paused_files` list column; `_run_migrations()` copies those lists across as `{path: 'paused'}`, and the old column is left unused)
 - `vr_projection` (a manual VR projection pick from the web player - 'flat', '180-sbs', '360-mono', ... - shared with the headset feed; NULL = guess from the filename)
+- `subfolder` (the folder of its own a movie was written into - `ABC` for `<dest>/ABC/ABC.mp4` - when its destination has movie folders on; decided when the record is created so a resume lands in the same place; NULL = straight in the destination. `candidate_file_paths()` / `find_file()` look there first, flat as a fallback. See *Movie folders*)
 - `queue_position` (rank in the download queue while `waiting` *or* `downloading` - running ones keep a rank so a reorder can put a waiting one ahead of them; cleared when it leaves both), `format_id` (the yt-dlp format picked, so a queued or resumed download fetches that quality)
 - `created_at`, `updated_at`
 
@@ -184,6 +191,13 @@ Main Thread
 - `user_agent`, `ip`, `created_at`, `last_used_at`
 
 Note: legacy `labels`/`source_labels` tables and `downloads.label_id` may still exist in older DBs but are unused (the labels feature was reverted; see `_migrate_labels_to_specs()`).
+
+**`theme_downloads`** - One row per theme-song fetch (movie folders; see *Movie folders & theme songs*)
+- `id` (PK), `download_id` (the download it belongs to; NULL when none is known), `movie_dir`, `query` (the search, or the picked URL)
+- `status` (`running` | `done` | `not_found` | `failed` | `no_title` | `error` | `cancelled`), `forced` (fetch again / picked by hand), `replaced`
+- `video_id`, `video_title`, `video_url`, `video_channel`, `duration` (s, the video's), `size` (bytes of theme.mp3), `error` (yt-dlp's last lines)
+- `clip_start` (s into the video theme.mp3 starts), `clip_from` (`most_replayed` - YouTube's replay heatmap - or `start`)
+- `started_at`, `finished_at`; a log - never soft-deleted
 
 **`speed_tests`** - One row per speed-test run (see *Network speed tests*)
 - `id` (PK), `kind` ('browser' = a device ↔ this box, 'internet' = this box → the internet), `at`
@@ -494,6 +508,7 @@ so every device sees one shared history.
 - `download:status` - Status change (downloading -> done/failed/stopped)
   - `{message_id, status, error?}`
 - `download:deleted` - Soft delete notification
+- `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
 - `stats` - Updated aggregate stats
 - `queue:changed` - Limits, order or the waiting line changed (no payload; the page refetches `/api/queue`)
 
@@ -1134,6 +1149,157 @@ simple.
   yields targets like `/vps:` and a root button pointing at the *local* `/`, so
   `splitPrefix()` strips the scheme, crumbs are built below `home`, and every
   target gets the prefix put back.
+
+## Movie folders & theme songs
+
+Settings → **Folders**. Options are kept **per destination folder** (one
+`folder_options` setting: `{"/mnt/newhdd/To6": {movie_folders, theme_song,
+include_existing}}`, exact folder, normalised), not per source - several
+sources (a mapping, watched folders, a torrent client's `local_dir`) can point
+at one folder, and it is the folder that is a movie library.
+`backend/movie_folders.py` owns all of it; `web_app/routes/folder_options.py`
+is the transport.
+
+- **`movie_folders`**: a video downloaded into the folder is written to
+  `<folder>/<stem>/<stem>.<ext>`. Each handler asks `movie_subfolder(folder,
+  filename)` when it creates the record (Telegram `_handle_new_file`, yt-dlp
+  `start_download`, VPS `start_download`) and stores the answer in
+  `downloads.subfolder`; every later run (restart, resume, retry, queue start)
+  reads the record, never the option, so a partial file is never orphaned by
+  a toggle. The VPS handler turns it into `local_name = <sub>/<name>` for
+  `_local_destination()`; yt-dlp puts it in the `-o` template's directory.
+  **Not wrapped**: an episode (`S01E02`, `1x02`, `Season 1`), a non-video, a
+  VPS folder pull (it already has a folder - a pull whose name looked like a
+  video but turns out to be a directory clears its `subfolder`), and anything
+  landing deeper than the folder itself (a torrent's single file pulled into
+  `<folder>/<torrent>/`).
+- **The downloads list keeps working** because `candidate_file_paths()` (and
+  `file_meta.find_file(subfolder=)`) put `<base>/<subfolder>/<file>` first for
+  every base and keep the flat paths as a fallback - play, thumbnails, the
+  explorer link, "on disk", the VR feed and `check_files` all go through it.
+  The `file` column stays a bare filename.
+- **`theme_song`** (needs `movie_folders`; switching that off clears it):
+  yt-dlp searches `ytsearch5:"<title> <year> theme song"` (title and year
+  guessed by `movie_title()` - site prefixes, `.`/`_`, bracket groups and
+  quality tags stripped, cut at the year), keeps the first result of 30 s -
+  10 min (`--match-filter`, `--max-downloads 1`), extracts mp3 into a hidden
+  `.theme-*` temp folder and moves `theme.mp3` into the movie folder - the
+  name Plex/Jellyfin play as theme music. The mp3 is **cut to 90 s
+  (`THEME_CLIP_SECONDS`) from the most replayed part**: the run also prints
+  the video's YouTube "Most replayed" heatmap (`--print
+  after_move:DOWNLEE_HEATMAP\t%(heatmap)j`, no extra request), and
+  `most_replayed_start()` picks the 90 s window with the most replays x
+  overlap - *not* the single top point, which is often the last seconds
+  (people skip to the climax: on the Interstellar theme the top point is
+  241-244 s, the best window 154-244 s). `_cut()` (ffmpeg, separate so tests
+  fake it) makes the clip with a 1.5 s fade-in when it starts mid-song and a
+  4 s fade-out. **No heatmap** (small videos have none), a broken one, or a
+  failed cut -> from 0:00; ffmpeg failing outright keeps the whole song.
+  The row records `clip_start` + `clip_from` (`most_replayed` | `start`),
+  shown in the history as "from 2:34 · most replayed". A folder that already has one is
+  skipped; a search that found nothing isn't repeated for 6 h (`_failed`, in
+  memory).
+- **When it runs**: the handlers call `download_event(message_id,
+  'start'|'done')` - at record creation (and Telegram's restart) and from
+  each handler's `emit_status(..., 'done')`. It only queues; everything runs
+  on **a small pool of daemon workers** (`_Worker`, deduplicated by job key), so a handler
+  never waits on yt-dlp or a file move. The worker runs **`WORKERS` (3)
+  threads**, so three themes are fetched at once; two jobs for one key (one
+  movie folder) never run side by side - the second waits on a condition
+  for the first. The activity carries `running` (every job running, oldest
+  first) besides `current` (the first of them). A movie in its own folder gets its
+  theme at **start**; a VPS folder pull gets one at **done**, once it is on
+  disk and holds a video (two levels deep).
+- **`include_existing`** (default off): the files already in the folder are
+  organised the same way - `organize_folder()`: every loose top-level video
+  (not an episode) moves into `<stem>/` with its sidecars (`ABC.en.srt`,
+  `ABC.nfo`, `ABC-poster.jpg` - never another video), and done download
+  records pointing at a moved file get their `subfolder` set. Left alone,
+  with the reason: files of a download that isn't `done` (Telegram writes to
+  the final name from the first byte), files modified in the last 60 s,
+  a target already there, a file in the way. With `theme_song`, every movie
+  folder in it without `theme.mp3` gets one queued. It runs when the option
+  is switched on (the UI first shows a dry run - `POST
+  /api/settings/folders/organize` - in a confirm dialog) and then on every
+  start/done event of a download into the folder.
+- **Every theme fetch is a row in `theme_downloads`** (see the schema),
+  written `running` before yt-dlp starts and updated with the outcome, linked
+  to the download it belongs to - the one passed by the download event, else
+  `download_for_dir()` (a download written into that folder, or a folder pull
+  that is it). A fetch with nothing to do (theme already there, a miss in the
+  last 6 h) is reported but not logged: the table is what got fetched when.
+  Each change emits **`download:theme`** `{message_id, theme}`, which
+  `useRealtime` patches onto the row (a miss never replaces a saved theme on
+  the row), and `GET /api/downloads` carries each page row's `theme`
+  (`get_latest_themes()`: the latest *done* row wins over a later miss).
+- **The theme table is where fetches are watched.** Rows still `running`
+  come first (`get_theme_downloads()` orders them ahead), with a spinner and
+  a live timer in the **Status** column (one column for state: waiting /
+  fetching m:ss / saved + "took" / not found + why); the jobs still waiting
+  (worker memory, not the table) are drawn above them as "Waiting · #n"
+  rows, when the filter (All / In progress) and search let them through.
+  The Now card keeps only organising, the counts and Stop. A row left
+  `running` by a dead process is closed at startup (`_run_migrations`:
+  `cancelled`, "Interrupted by a restart"). A saved theme has a ▶
+  (`ThemePlayButton`): one page-wide `Audio`, so starting one stops the
+  other; it plays `<movie_dir>/theme.mp3` through the explorer's stream
+  route (media token, `&v=<row id>` against a stale cache) and stops when
+  the page goes.
+- **Settings → Folders has two views** (`?view=activity` in the URL):
+  *Folders* (the switches) and *Activity* (`components/FolderActivity.tsx`):
+  **Now** - the worker's running job (elapsed), the line behind it and the
+  folders organised since start (in memory, `GET .../activity`) - and the
+  **theme history** from the table (`GET .../themes?limit&status=done|failed|running&search`):
+  when, the movie folder (+ open in the explorer), the song (YouTube link,
+  channel, length, size), the result (+ yt-dlp's last lines on a miss, "by
+  hand" for a forced/picked one) and **the download it belongs to**, linked
+  as `/?q=<file>` - `DownloadsPage` applies a `?q=` as its search and drops it.
+- **Changing a theme.** Per history row and from the downloads list's **♪
+  badge** (`components/ThemeBadge.tsx`, `themeBadge()`: green saved /
+  spinning / amber not found / muted "no theme yet" on a finished movie in
+  its own folder): `ThemePickerModal` searches YouTube on open with the
+  automatic query (`POST .../theme/search` `{path|download_id, query?}` ->
+  `search_themes()`, a flat `--dump-json` search, ~3 s), lets the query be
+  edited, takes a picked result or any pasted link (`POST .../theme`
+  `{path|download_id, url}` - fetched as it is, no search or length filter),
+  or "next result": the same route without `url` fetches again **skipping
+  every video already taken for that folder** (`get_theme_video_ids()`, from
+  the table, so it survives restarts; `& id != '...'` in the match filter,
+  `ytsearch` widened by as many). The current `theme.mp3` is only replaced
+  once the new one is in hand.
+- **Sync themes / Stop.** A folder card with themes on has **Sync themes**
+  (`POST .../sync-themes` `{path}` -> `sync_themes()`): a theme queued for
+  every movie folder in it without `theme.mp3` (`missing_themes()`, the same
+  scan `organize_folder()` uses) - nothing is moved, unlike
+  `include_existing`. The Activity view's **Stop** (`POST .../stop` ->
+  `stop()` -> `_Worker.cancel()`) drops every waiting theme/organise job
+  (download events stay - they are bookkeeping) and kills the yt-dlp the
+  running one waits on: `_run()` is a `Popen` registered in `_procs`, a kill
+  from stop raises `Cancelled`, and the job's row ends `cancelled` (no 6 h
+  "nothing found" memory; the badge reads it as "no theme yet"). Queue items
+  carry their entry id, so a dropped job still in the `queue.Queue` is
+  skipped and the same key can be queued again.
+- **yt-dlp needs node and ffmpeg by absolute path.** The service runs with
+  `PATH` = the venv's bin only, so a bare `--js-runtimes node` finds no
+  runtime and `-x`/merging fail with "ffmpeg not found".
+  `utils.ytdlp_tool_args()` (`find_tool()`: `shutil.which`, then
+  `/usr/local/bin`, `/usr/bin`, `/bin`, `/snap/bin`) gives
+  `--js-runtimes node:<path> --ffmpeg-location <path>`; every yt-dlp call
+  (theme fetch and search, URL check, URL download) passes it.
+- Routes: `GET /api/settings/folders?include_hidden=` (destinations from
+  mappings, watched folders and torrent `local_dir`s with what points at
+  each - secured names only when unlocked - plus any folder with options
+  that nothing points at any more), `PUT /api/settings/folders` `{path,
+  movie_folders?, theme_song?, include_existing?}` -> `{path, options,
+  organizing}`, `POST /api/settings/folders/organize` `{path, dry_run=true}`
+  -> `{moved, skipped, themes}` or `{queued}`, `GET .../activity`,
+  `GET .../themes`, `POST .../theme` `{path|download_id, url?}` ->
+  `{started, path, current, queued, recent}`, `POST .../theme/search`,
+  `POST .../sync-themes` `{path}` -> `{themes, started, ...activity}`,
+  `POST .../stop` -> `{cancelled, stopped, ...activity}`.
+- Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
+  recorder and `_cut` for a copy (`worker.cuts` records the starts), so no test starts a thread that outlives its database or a real
+  yt-dlp search; `_run` is faked where a theme fetch is exercised.
 
 ## Logging
 
