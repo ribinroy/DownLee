@@ -1494,7 +1494,13 @@ export interface JobSchedule {
   last_status: 'ok' | 'error' | null;
   last_summary: string | null;
   next_run: string | null;
+  /** The job's own switches (e.g. sync_thumbnails.after_download). */
+  options?: Record<string, boolean>;
 }
+
+export type JobScheduleUpdate = {
+  enabled?: boolean; time?: string; days?: number[]; options?: Record<string, boolean>;
+};
 
 export interface JobSchedulesResponse {
   jobs: { id: string; label: string }[];
@@ -1512,7 +1518,7 @@ export async function fetchJobSchedules(): Promise<JobSchedulesResponse> {
 
 export async function saveJobSchedule(
   jobId: string,
-  update: { enabled?: boolean; time?: string; days?: number[] },
+  update: JobScheduleUpdate,
 ): Promise<JobSchedule> {
   const response = await authFetch(`/api/jobs/schedules/${jobId}`, {
     method: 'PUT',

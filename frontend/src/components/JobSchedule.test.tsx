@@ -3,7 +3,7 @@ import { screen, fireEvent, waitFor } from '@testing-library/react';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
 import { captureToasts } from '../test/toasts';
-import { JobSchedule } from './JobSchedule';
+import { JobSchedule, JobOption } from './JobSchedule';
 
 vi.mock('../api', () => ({ saveJobSchedule: vi.fn() }));
 
@@ -79,5 +79,43 @@ describe('JobSchedule', () => {
     await waitFor(() => expect(capture.titles()).toContain("Couldn't save the schedule"));
     expect(capture.toasts[0]).toMatchObject({ type: 'error', message: '500' });
     capture.stop();
+  });
+});
+
+describe('JobOption', () => {
+  const opt = (sched: api.JobSchedule | undefined) => (
+    <JobOption jobId="sync_thumbnails" option="after_download" schedule={sched}
+      label="Take screenshots after each download" hint="Off: the job makes them" />
+  );
+
+  it('shows the stored value, and is disabled until the schedule loads', () => {
+    const { unmount } = renderWithClient(opt(undefined));
+    expect(screen.getByRole('checkbox', { name: /take screenshots/i })).toBeDisabled();
+    unmount();
+    renderWithClient(opt(schedule({ options: { after_download: true } })));
+    const box = screen.getByRole('checkbox', { name: /take screenshots/i });
+    expect(box).toBeChecked();
+    expect(box).toBeEnabled();
+    expect(screen.getByText('Off: the job makes them')).toBeInTheDocument();
+  });
+
+  it('saves only that option on flip and holds the new value while saving', async () => {
+    let resolve: (v: api.JobSchedule) => void = () => {};
+    vi.mocked(api.saveJobSchedule).mockReturnValue(new Promise(r => { resolve = r; }));
+    renderWithClient(opt(schedule({ options: { after_download: true } })));
+    const box = screen.getByRole('checkbox', { name: /take screenshots/i });
+    fireEvent.click(box);
+    await waitFor(() => expect(api.saveJobSchedule).toHaveBeenCalledWith(
+      'sync_thumbnails', { options: { after_download: false } }));
+    expect(box).not.toBeChecked();
+    resolve(schedule());
+  });
+
+  it('toasts a failed save', async () => {
+    const capture = captureToasts();
+    vi.mocked(api.saveJobSchedule).mockRejectedValue(new Error('nope'));
+    renderWithClient(opt(schedule({ options: { after_download: false } })));
+    fireEvent.click(screen.getByRole('checkbox', { name: /take screenshots/i }));
+    await waitFor(() => expect(capture.toasts.some(t => t.title === "Couldn't save the setting")).toBe(true));
   });
 });

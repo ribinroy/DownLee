@@ -427,6 +427,25 @@ def test_poll_waits_for_enough_bytes_then_probes_then_thumbnails_on_completion(p
     assert events[0][0] == 'download:meta'
 
 
+def test_poll_takes_no_screenshots_when_the_job_option_is_off(poll, fake_exec, events, monkeypatch):
+    """Sync thumbnails' "after each download" off: meta yes, screenshots no -
+    the job makes them later."""
+    (DOWNLOAD_DIR / 'clip.mkv').write_bytes(b'x')
+    monkeypatch.setattr(file_meta, 'thumbnails_after_download', lambda: False)
+    db = poll(dl(downloaded_bytes=file_meta.MIN_BYTES_FOR_PROBE),
+              dl(downloaded_bytes=file_meta.MIN_BYTES_FOR_PROBE),
+              dl(status='done'))
+    run(file_meta.poll_and_extract_meta('pm'))
+    assert 'file_meta' in db.updates[0] and poll.made == []
+
+
+def test_thumbnails_after_download_reads_the_job_option(db):
+    from backend import jobs
+    assert file_meta.thumbnails_after_download() is True
+    jobs.save_schedule('sync_thumbnails', options={'after_download': False})
+    assert file_meta.thumbnails_after_download() is False
+
+
 def test_poll_keeps_probing_while_ffprobe_fails_and_stops_when_the_download_ends(poll, fake_exec):
     (DOWNLOAD_DIR / 'clip.mkv').write_bytes(b'x')
     fake_exec(lambda argv: FakeProc(returncode=1))

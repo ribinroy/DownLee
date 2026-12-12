@@ -8,7 +8,7 @@ import {
 } from '../hooks/useSettings';
 import { SettingsVisibility } from '../components/SettingsVisibility';
 import { isSettingsTabVisible, VISIBILITY_TAB } from '../utils/settingsTabs';
-import { JobSchedule } from '../components/JobSchedule';
+import { JobSchedule, JobOption } from '../components/JobSchedule';
 import { useUpdatePassword } from '../hooks/useMisc';
 import { VpsSettings } from '../components/VpsSettings';
 import { SourcesSettings } from '../components/SourcesSettings';
@@ -455,6 +455,14 @@ export function SettingsPage() {
                   </p>
                 </div>
               </div>
+
+              <JobOption
+                jobId="sync_thumbnails"
+                option="after_download"
+                schedule={schedulesQuery.data?.schedules.sync_thumbnails}
+                label="Take screenshots after each download"
+                hint="Off: finished videos get no screenshots until this job runs - schedule it below."
+              />
 
               <button
                 onClick={handleSyncThumbnails}

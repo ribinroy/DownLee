@@ -649,7 +649,9 @@ class TelegramDownloader:
 
     async def _post_restart_meta(self, message_id: int, download_task):
         """After a restarted download completes, extract meta + generate thumbnails if missing."""
-        from backend.file_meta import extract_and_store_meta, generate_thumbnails, find_file
+        from backend.file_meta import (
+            extract_and_store_meta, generate_thumbnails, find_file, thumbnails_after_download,
+        )
         try:
             await download_task
         except (asyncio.CancelledError, Exception):
@@ -667,8 +669,8 @@ class TelegramDownloader:
             if not download:
                 return
 
-        # Generate thumbnails if missing
-        if not download.get('thumb_count'):
+        # Generate thumbnails if missing (and wanted now - else the job does it)
+        if not download.get('thumb_count') and thumbnails_after_download():
             file_meta = download.get('file_meta')
             duration = file_meta.get('duration') if isinstance(file_meta, dict) else None
             if duration:

@@ -183,6 +183,14 @@ async def extract_and_store_meta(message_id) -> bool:
     return True
 
 
+def thumbnails_after_download() -> bool:
+    """Whether a finished download gets its screenshots right away - the
+    Sync thumbnails job's `after_download` option (Settings -> Jobs). Off,
+    that job makes them on its next run."""
+    from backend.jobs import job_option
+    return job_option('sync_thumbnails', 'after_download')
+
+
 async def generate_thumbnails(download_id, file_path: str, duration: float) -> int:
     """
     Extract thumbnail images from a video at each THUMB_POSITIONS percentage.
@@ -337,5 +345,5 @@ async def poll_and_extract_meta(message_id):
     filename = download.get('file')
     file_path = find_file(filename, download.get('downloaded_from'), download.get('url'),
                           download.get('subfolder'))
-    if file_path:
+    if file_path and thumbnails_after_download():
         await generate_thumbnails(download.get('id'), str(file_path), duration)

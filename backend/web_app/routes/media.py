@@ -252,7 +252,8 @@ class MediaRoutesMixin:
         @self.app.route("/api/jobs/schedules/<job_id>", methods=["PUT"])
         @token_required
         def api_save_job_schedule(job_id):
-            """Body: {enabled?, time? 'HH:MM', days?: [0-6]} (Monday = 0)."""
+            """Body: {enabled?, time? 'HH:MM', days?: [0-6], options?: {..}}
+            (Monday = 0; options are the job's own switches)."""
             data = request.json or {}
             try:
                 entry = save_schedule(
@@ -260,6 +261,7 @@ class MediaRoutesMixin:
                     enabled=data.get("enabled"),
                     at=data.get("time"),
                     days=data.get("days"),
+                    options=data.get("options"),
                 )
             except KeyError:
                 return jsonify({"error": "Unknown job"}), 404

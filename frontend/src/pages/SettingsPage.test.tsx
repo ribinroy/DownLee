@@ -38,6 +38,9 @@ vi.mock('../components/JobSchedule', () => ({
   JobSchedule: ({ jobId, schedule, tz }: { jobId: string; schedule?: api.JobSchedule; tz: string | null }) => (
     <div data-testid={`job-${jobId}`}>{schedule?.time ?? 'none'}|{tz ?? 'no-tz'}</div>
   ),
+  JobOption: ({ jobId, option, label }: { jobId: string; option: string; label: string }) => (
+    <div data-testid={`option-${jobId}-${option}`}>{label}</div>
+  ),
 }));
 
 function LocationProbe() {
@@ -246,6 +249,8 @@ describe('SettingsPage - jobs', () => {
     const capture = captureToasts();
     renderAt('/settings/jobs');
     const run = await screen.findByRole('button', { name: 'Run Sync' });
+    expect(screen.getByTestId('option-sync_thumbnails-after_download'))
+      .toHaveTextContent('Take screenshots after each download');
     fireEvent.click(run);
     expect(await screen.findByText('Sync complete')).toBeInTheDocument();
     expect(screen.getByText('Generated: 3')).toBeInTheDocument();

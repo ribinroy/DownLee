@@ -214,7 +214,42 @@ def test_read_schedules_fills_defaults_and_ignores_broken_json(db):
     assert set(schedules) == set(jobs.JOBS)
     assert schedules['check_files'] == {
         'enabled': False, 'time': '03:00', 'days': jobs.ALL_DAYS, 'last_run': None,
-        'last_status': None, 'last_summary': None, 'armed_at': None}
+        'last_status': None, 'last_summary': None, 'armed_at': None, 'options': {}}
+    # A job's options come with their defaults
+    assert schedules['sync_thumbnails']['options'] == {'after_download': True}
+
+
+def test_job_options_save_merge_and_validate(db):
+    assert jobs.job_option('sync_thumbnails', 'after_download') is True
+    entry = jobs.save_schedule('sync_thumbnails', options={'after_download': False})
+    assert entry['options'] == {'after_download': False}
+    assert jobs.job_option('sync_thumbnails', 'after_download') is False
+    # Other saves keep it
+    jobs.save_schedule('sync_thumbnails', enabled=True, at='02:00')
+    assert jobs.read_schedules()['sync_thumbnails']['options'] == {'after_download': False}
+    # A stored option the job no longer has is dropped; values become bools
+    db.set_setting(jobs.SETTINGS_KEY, json.dumps({'sync_thumbnails': {'options': {'after_download': 1, 'old': True}}}))
+    assert jobs.read_schedules()['sync_thumbnails']['options'] == {'after_download': True}
+    with pytest.raises(ValueError, match='Unknown option'):
+        jobs.save_schedule('sync_thumbnails', options={'nope': True})
+    with pytest.raises(ValueError, match='object'):
+        jobs.save_schedule('sync_thumbnails', options=['after_download'])
+    assert jobs.job_option('check_files', 'anything') is False
+
+
+def test_an_options_only_save_does_not_rearm(db, monkeypatch):
+    jobs.save_schedule('sync_thumbnails', enabled=True, at='00:00')
+    stored = json.loads(db.get_setting(jobs.SETTINGS_KEY))
+    stored['sync_thumbnails']['armed_at'] = None
+    db.set_setting(jobs.SETTINGS_KEY, json.dumps(stored))
+    jobs.save_schedule('sync_thumbnails', options={'after_download': False})
+    assert jobs.read_schedules()['sync_thumbnails']['armed_at'] is None
+
+
+def test_job_option_falls_back_to_the_default_when_the_store_breaks(monkeypatch):
+    monkeypatch.setattr(jobs, 'read_schedules', lambda: (_ for _ in ()).throw(RuntimeError('db down')))
+    assert jobs.job_option('sync_thumbnails', 'after_download') is True
+    assert jobs.job_option('no_such_job', 'x') is False
 
 
 def test_read_schedules_tolerates_partial_entries(db):
