@@ -305,7 +305,7 @@ describe('SettingsPage - hidden tabs', () => {
     renderAt('/settings/vps');
     expect(screen.queryByTestId('panel-vps')).toBeNull();
     await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/sources'));
-    expect(screen.getByTestId('panel-sources')).toBeInTheDocument();
+    expect(await screen.findByTestId('panel-sources')).toBeInTheDocument();   // one render after the URL
     expect(screen.queryByTestId('panel-vps')).toBeNull();
   });
 

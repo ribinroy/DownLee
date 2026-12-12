@@ -120,7 +120,7 @@ class FolderOptionsRoutesMixin:
         @self.app.route("/api/settings/folders/activity", methods=["GET"])
         @token_required
         def folder_options_activity():
-            """The background worker: {current, queued, recent} - the theme
+            """The background worker: {current, running, queued, recent} - the theme
             fetches and folder organising running, waiting and done."""
             return jsonify(mf.activity())
 

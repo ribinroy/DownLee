@@ -1182,14 +1182,21 @@ is the transport.
   quality tags stripped, cut at the year), keeps the first result of 30 s -
   10 min (`--match-filter`, `--max-downloads 1`), extracts mp3 into a hidden
   `.theme-*` temp folder and moves `theme.mp3` into the movie folder - the
-  name Plex/Jellyfin play as theme music. A folder that already has one is
+  name Plex/Jellyfin play as theme music. The mp3 is **cut to 90 s with a
+  4 s fade-out** (`THEME_CLIP_SECONDS`/`THEME_FADE_SECONDS`, passed as
+  `--postprocessor-args ExtractAudio:-t 90 -af afade=...`; the video picked
+  may be longer - the history shows its own length). A folder that already has one is
   skipped; a search that found nothing isn't repeated for 6 h (`_failed`, in
   memory).
 - **When it runs**: the handlers call `download_event(message_id,
   'start'|'done')` - at record creation (and Telegram's restart) and from
   each handler's `emit_status(..., 'done')`. It only queues; everything runs
-  on **one daemon worker** (`_Worker`, deduplicated by job key), so a handler
-  never waits on yt-dlp or a file move. A movie in its own folder gets its
+  on **a small pool of daemon workers** (`_Worker`, deduplicated by job key), so a handler
+  never waits on yt-dlp or a file move. The worker runs **`WORKERS` (3)
+  threads**, so three themes are fetched at once; two jobs for one key (one
+  movie folder) never run side by side - the second waits on a condition
+  for the first. The activity carries `running` (every job running, oldest
+  first) besides `current` (the first of them). A movie in its own folder gets its
   theme at **start**; a VPS folder pull gets one at **done**, once it is on
   disk and holds a video (two levels deep).
 - **`include_existing`** (default off): the files already in the folder are

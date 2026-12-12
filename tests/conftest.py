@@ -163,7 +163,7 @@ class _RecordingWorker:
         return {'cancelled': len(dropped), 'stopped': False}
 
     def snapshot(self):
-        return {'current': None, 'recent': [],
+        return {'current': None, 'running': [], 'recent': [],
                 'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
 
     def keys(self):

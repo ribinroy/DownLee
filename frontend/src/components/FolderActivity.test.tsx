@@ -55,20 +55,24 @@ describe('FolderActivity', () => {
     renderWithClient(<FolderActivity />, { router: true });
     expect(await screen.findByText('Nothing running.')).toBeInTheDocument();
     const row = (await screen.findByText('Interstellar.2014')).closest('tr')!;
-    const song = within(row).getByRole('link', { name: /Interstellar Main Theme/ });
-    expect(song).toHaveAttribute('href', 'https://www.youtube.com/watch?v=kpz');
-    expect(within(row).getByText(/Aura · 4:04 · 3.81 MB/)).toBeInTheDocument();
+    // Song and download are drawn twice - in their own column (wide screens)
+    // and folded under the movie (narrow ones); CSS shows one
+    const songs = within(row).getAllByRole('link', { name: /Interstellar Main Theme/ });
+    expect(songs).toHaveLength(2);
+    songs.forEach(a => expect(a).toHaveAttribute('href', 'https://www.youtube.com/watch?v=kpz'));
+    expect(within(row).getAllByText(/Aura · 4:04 · 3.81 MB/)).toHaveLength(2);
     expect(within(row).getByText('Theme saved')).toBeInTheDocument();
     expect(within(row).getByText('took 0:16')).toBeInTheDocument();
-    expect(within(row).getByText('5 min ago')).toBeInTheDocument();
-    expect(within(row).getByRole('link', { name: /#12 Interstellar.2014.mkv/ })).toHaveAttribute('href', '/?q=Interstellar.2014.mkv');
+    expect(within(row).getAllByText(/5 min ago/)).toHaveLength(2);
+    within(row).getAllByRole('link', { name: /#12 Interstellar.2014.mkv/ })
+      .forEach(a => expect(a).toHaveAttribute('href', '/?q=Interstellar.2014.mkv'));
     expect(within(row).getByRole('link', { name: 'Open folder' })).toHaveAttribute('href', '/files?path=%2Fmnt%2FTo6%2FInterstellar.2014');
 
     const miss = screen.getByText('Obscure').closest('tr')!;
     expect(within(miss).getByText('No video found')).toBeInTheDocument();
     expect(within(miss).getByText('by hand')).toBeInTheDocument();
     expect(within(miss).getByText('ERROR: nothing')).toBeInTheDocument();
-    expect(within(miss).getByText('“Obscure movie theme song”')).toBeInTheDocument();
+    expect(within(miss).getAllByText('“Obscure movie theme song”')).toHaveLength(2);
     expect(screen.getByText('(2)')).toBeInTheDocument();
   });
 
@@ -109,6 +113,16 @@ describe('FolderActivity', () => {
     await waitFor(() => expect(api.stopFolderJobs).toHaveBeenCalled());
     expect(await screen.findByText('Nothing running.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
+  });
+
+  it('lists every job running at once', async () => {
+    const dune = { id: 5, kind: 'theme' as const, target: '/mnt/To6/Dune', queued_at: now - 5, started_at: now - 3 };
+    const heat = { id: 7, kind: 'theme' as const, target: '/mnt/To6/Heat', queued_at: now - 5, started_at: now - 1 };
+    vi.mocked(api.fetchFolderActivity).mockResolvedValue({ current: dune, running: [dune, heat], queued: [], recent: [] });
+    renderWithClient(<FolderActivity />, { router: true });
+    expect(await screen.findByText('Theme for Dune')).toBeInTheDocument();
+    expect(screen.getByText('Theme for Heat')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Stop all (2)' })).toBeInTheDocument();
   });
 
   it('empty history', async () => {

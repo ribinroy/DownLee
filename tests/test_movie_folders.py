@@ -492,7 +492,7 @@ def test_picked_parses_ytdlp_output():
 
 def test_the_worker_lists_running_waiting_and_finished_jobs():
     import threading
-    worker = mf._Worker()
+    worker = mf._Worker(workers=1)
     gate, started = threading.Event(), threading.Event()
 
     def slow():
@@ -509,6 +509,7 @@ def test_the_worker_lists_running_waiting_and_finished_jobs():
     snap = worker.snapshot()
     assert snap['current']['kind'] == 'theme' and snap['current']['target'] == '/m/A'
     assert snap['current']['name'] == 'A' and 'started_at' in snap['current']
+    assert snap['running'] == [snap['current']]
     assert [j['kind'] for j in snap['queued']] == ['organize']          # events aren't listed
     gate.set()
 
@@ -640,7 +641,7 @@ def test_the_theme_history_route(client, auth, db, tmp_path):
 
 def test_the_activity_and_fetch_again_routes(client, auth, lib, movie_worker):
     body = client.get('/api/settings/folders/activity', headers=auth).get_json()
-    assert body == {'current': None, 'queued': [], 'recent': []}
+    assert body == {'current': None, 'running': [], 'queued': [], 'recent': []}
     (lib / 'A').mkdir()
     res = client.post('/api/settings/folders/theme', headers=auth, json={'path': str(lib / 'A')})
     body = res.get_json()
@@ -853,7 +854,7 @@ def test_sync_themes_queues_every_movie_folder_without_one_and_moves_nothing(lib
 
 def test_stop_drops_what_waits_and_kills_the_running_ytdlp():
     import threading
-    worker = mf._Worker()
+    worker = mf._Worker(workers=1)
     started, release, ran = threading.Event(), threading.Event(), []
 
     def slow():
@@ -907,3 +908,48 @@ def test_the_sync_and_stop_routes(client, auth, lib, movie_worker):
                        json={'path': str(lib / 'nope')}).status_code == 404
     body = client.post('/api/settings/folders/stop', headers=auth).get_json()
     assert body['cancelled'] == 1 and body['stopped'] is False and movie_worker.keys() == []
+
+
+def test_three_jobs_run_at_once_and_one_folder_never_twice():
+    import threading
+    worker = mf._Worker()
+    assert worker._workers == mf.WORKERS == 3
+    gate, lock = threading.Event(), threading.Lock()
+    live, peak, order = [0], [0], []
+
+    def job(name):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        gate.wait(5)
+        with lock:
+            live[0] -= 1
+            order.append(name)
+
+    for name in 'ABCD':
+        assert worker.submit(('theme', f'/m/{name}'), job, name)
+    deadline = time.time() + 5
+    while len(worker.snapshot()['running']) < 3 and time.time() < deadline:
+        time.sleep(0.02)
+    snap = worker.snapshot()
+    assert [j['target'] for j in snap['running']] == ['/m/A', '/m/B', '/m/C']
+    assert [j['target'] for j in snap['queued']] == ['/m/D']
+    # The same folder again, while A runs: queued, but waits for A
+    assert worker.submit(('theme', '/m/A'), job, 'A2')
+    gate.set()
+    while len(worker.snapshot()['recent']) < 5 and time.time() < deadline:
+        time.sleep(0.02)
+    assert peak[0] == 3
+    assert order.index('A') < order.index('A2')
+
+
+def test_the_saved_theme_is_cut_to_a_minute_and_a_half_with_a_fade(monkeypatch, tmp_path):
+    seen = []
+
+    def fake_run(cmd, timeout):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, '', 'nothing')
+    monkeypatch.setattr(mf, '_run', fake_run)
+    mf.fetch_theme(tmp_path / 'Dune (2021)')
+    cmd = seen[0]
+    assert cmd[cmd.index('--postprocessor-args') + 1] == 'ExtractAudio:-t 90 -af afade=t=out:st=86:d=4'

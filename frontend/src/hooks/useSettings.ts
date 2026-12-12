@@ -285,8 +285,8 @@ export function useRefetchTheme() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (vars: { target: ThemeTarget; url?: string }) => refetchTheme(vars.target, vars.url),
-    onSuccess: ({ current, queued, recent }) => {
-      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
       qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
     },
   });
@@ -297,8 +297,8 @@ export function useSyncThemes() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (path: string) => syncThemes(path),
-    onSuccess: ({ current, queued, recent }) => {
-      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
       qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
     },
   });
@@ -309,8 +309,8 @@ export function useStopFolderJobs() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => stopFolderJobs(),
-    onSuccess: ({ current, queued, recent }) => {
-      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+    onSuccess: ({ current, running, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, running, queued, recent });
       qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
     },
   });

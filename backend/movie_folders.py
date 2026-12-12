@@ -55,7 +55,13 @@ THEME_NAME = 'theme.mp3'
 # A theme is a song, not a two-hour soundtrack compilation or a 5-second clip.
 THEME_MIN_SECONDS = 30
 THEME_MAX_SECONDS = 600
+# ...and the saved theme.mp3 is cut to this, with a short fade-out: a theme
+# plays while a library page is open, not for the whole of a 5-minute suite.
+THEME_CLIP_SECONDS = 90
+THEME_FADE_SECONDS = 4
 THEME_TIMEOUT = 300
+# Theme fetches (and folder organising) run this many at a time.
+WORKERS = 3
 # A movie whose theme couldn't be found isn't searched again on every event.
 THEME_RETRY_SECONDS = 6 * 3600
 # A file this fresh may still be being written by something DownLee doesn't
@@ -221,6 +227,14 @@ def _ytdlp_path():
     return YtdlpDownloader.YTDLP_PATH
 
 
+def _clip_args() -> str:
+    """ffmpeg output options for ExtractAudio: the first THEME_CLIP_SECONDS,
+    fading out over the last THEME_FADE_SECONDS (a shorter song ends before
+    the fade starts and is left whole)."""
+    start = THEME_CLIP_SECONDS - THEME_FADE_SECONDS
+    return f'-t {THEME_CLIP_SECONDS} -af afade=t=out:st={start}:d={THEME_FADE_SECONDS}'
+
+
 class Cancelled(Exception):
     """The Stop button killed the yt-dlp this job was waiting on."""
 
@@ -335,6 +349,7 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
             _ytdlp_path(), *source,
             '--max-downloads', '1', '--no-playlist', '--no-mtime',
             '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+            '--postprocessor-args', f'ExtractAudio:{_clip_args()}',
             *ytdlp_tool_args(), '--socket-timeout', '30',
             '--print', f'after_move:{_PICKED}',
             '-o', str(tmp / 'theme.%(ext)s'),
@@ -600,22 +615,26 @@ RECENT_JOBS = 50
 
 
 class _Worker:
-    """One thread, one job at a time: yt-dlp searches and file moves are
-    cheap to serialise and expensive to run twenty at once. Duplicate jobs
-    already waiting are dropped.
+    """WORKERS threads, so up to that many jobs at once: yt-dlp searches
+    are slow and mostly waiting on the network, but twenty at once would be
+    rude to YouTube and the disk. Duplicate jobs already waiting are
+    dropped, and two jobs with one key (one movie folder) never run side by
+    side - the second waits for the first.
 
-    It also keeps what the activity view shows - the job running, the ones
+    It also keeps what the activity view shows - the jobs running, the ones
     waiting and the last RECENT_JOBS outcomes. In memory: a restart drops
     the history along with the queue it described. Download events (the
     "a download started" bookkeeping that queues the real work) are run but
     not listed."""
 
-    def __init__(self):
+    def __init__(self, workers=None):
         self._q = queue.Queue()
         self._pending = {}             # key -> entry, in submission order
         self._lock = threading.Lock()
-        self._thread = None
-        self._current = None
+        self._idle = threading.Condition(self._lock)
+        self._workers = workers or WORKERS
+        self._threads = []
+        self._running = {}             # entry id -> (key, entry)
         self._recent = []
         self._seq = 0
 
@@ -627,20 +646,22 @@ class _Worker:
             entry = {'id': self._seq, 'kind': key[0], 'target': key[1] if len(key) > 1 else None,
                      'queued_at': time.time(), **info}
             self._pending[key] = entry
-            if not self._thread or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._loop, name='movie-folders', daemon=True)
-                self._thread.start()
+            self._threads = [t for t in self._threads if t.is_alive()]
+            while len(self._threads) < self._workers:
+                t = threading.Thread(target=self._loop, name=f'movie-folders-{len(self._threads) + 1}', daemon=True)
+                t.start()
+                self._threads.append(t)
         self._q.put((key, fn, args, entry['id']))
         return True
 
     def cancel(self) -> dict:
         """Drop every listed job still waiting (download events stay - they
-        are bookkeeping) and kill the yt-dlp the running one waits on."""
+        are bookkeeping) and kill the yt-dlp runs of the running ones."""
         with self._lock:
             dropped = [k for k, e in self._pending.items() if e['kind'] != 'event']
             for k in dropped:
                 del self._pending[k]
-            running = self._current is not None and self._current['kind'] != 'event'
+            running = any(e['kind'] != 'event' for _k, e in self._running.values())
         return {'cancelled': len(dropped), 'stopped': bool(running and _kill_running())}
 
     def _loop(self):
@@ -650,9 +671,14 @@ class _Worker:
                 entry = self._pending.get(key)
                 if entry is None or entry['id'] != entry_id:
                     continue                    # cancelled while waiting
+                # The same folder already being worked on: wait for it
+                while any(k == key for k, _e in self._running.values()):
+                    self._idle.wait()
+                if self._pending.get(key) is not entry:
+                    continue                    # cancelled while it waited
                 del self._pending[key]
                 entry['started_at'] = time.time()
-                self._current = entry
+                self._running[entry_id] = (key, entry)
             try:
                 outcome = fn(*args)
                 status, extra = _describe(outcome)
@@ -662,17 +688,20 @@ class _Worker:
                 logger.error(f"[movie-folders] {key}: {e}")
                 status, extra = 'error', {'error': str(e)}
             with self._lock:
-                self._current = None
+                self._running.pop(entry_id, None)
+                self._idle.notify_all()
                 if entry['kind'] != 'event':
                     entry.update(extra, status=status, finished_at=time.time())
                     self._recent.insert(0, entry)
                     del self._recent[RECENT_JOBS:]
 
     def snapshot(self):
+        """{running: [...], current: the first of them or None, queued, recent}."""
         with self._lock:
             listed = [e for e in self._pending.values() if e['kind'] != 'event']
-            current = self._current if self._current and self._current['kind'] != 'event' else None
-            return {'current': dict(current) if current else None,
+            running = sorted((dict(e) for _k, e in self._running.values() if e['kind'] != 'event'),
+                             key=lambda e: e['started_at'])
+            return {'current': running[0] if running else None, 'running': running,
                     'queued': [dict(e) for e in listed],
                     'recent': [dict(e) for e in self._recent]}
 

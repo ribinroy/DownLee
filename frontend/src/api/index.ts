@@ -1704,6 +1704,8 @@ export interface FolderJob {
 
 export interface FolderActivity {
   current: FolderJob | null;
+  /** Every job running now (up to 3 at once); `current` is the first. Older servers leave it out. */
+  running?: FolderJob[];
   queued: FolderJob[];
   recent: FolderJob[];
 }

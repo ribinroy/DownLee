@@ -73,6 +73,7 @@ export function FolderActivity() {
   const now = useNow(!!activity.data?.current);
 
   const data = activity.data;
+  const running = data?.running ?? (data?.current ? [data.current] : []);
   const organised = (data?.recent ?? []).filter(j => j.kind === 'organize');
   const items = history.data?.items ?? [];
   const total = history.data?.total ?? 0;
@@ -98,21 +99,25 @@ export function FolderActivity() {
               title="Stop the running fetch and drop everything waiting"
             >
               {stop.isPending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Square className="w-3 h-3 fill-current" />}
-              Stop{data?.queued.length ? ` all (${data.queued.length + (data.current ? 1 : 0)})` : ''}
+              Stop{running.length + (data?.queued.length ?? 0) > 1 ? ` all (${running.length + (data?.queued.length ?? 0)})` : ''}
             </button>
           )}
         </div>
-        {data?.current ? (
-          <div className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2 mb-2">
-            <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span className="truncate">{jobTitle(data.current)}</span>
-              <span className="ml-auto text-xs text-cyan-300/80 shrink-0">
-                {clockTime(now / 1000 - (data.current.started_at ?? now / 1000))}
-              </span>
-            </div>
-            <div className="text-xs text-slate-400 mt-0.5 truncate">{data.current.url || data.current.target}</div>
-          </div>
+        {running.length ? (
+          <ul className="space-y-1.5 mb-2">
+            {running.map(job => (
+              <li key={job.id ?? job.target} className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2">
+                <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  <span className="truncate">{jobTitle(job)}</span>
+                  <span className="ml-auto text-xs text-cyan-300/80 shrink-0">
+                    {clockTime(now / 1000 - (job.started_at ?? now / 1000))}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-400 mt-0.5 truncate">{job.url || job.target}</div>
+              </li>
+            ))}
+          </ul>
         ) : (
           <p className="text-xs text-slate-500">Nothing running.</p>
         )}
@@ -177,16 +182,19 @@ export function FolderActivity() {
         )}
 
         {!!items.length && (
-          <div className="overflow-x-auto -mx-4 px-4">
-            <table className="w-full text-xs">
+          <div>
+            {/* Fixed layout: the columns share the width and long names
+                truncate, so the table never scrolls sideways. Narrower screens
+                fold When, Song and Download under the movie. */}
+            <table className="w-full table-fixed text-xs">
               <thead className="text-slate-500 text-left">
                 <tr className="border-b border-slate-700/60">
-                  <th className="font-normal py-1.5 pr-3 whitespace-nowrap">When</th>
+                  <th className="hidden sm:table-cell w-20 font-normal py-1.5 pr-3">When</th>
                   <th className="font-normal py-1.5 pr-3">Movie</th>
-                  <th className="font-normal py-1.5 pr-3">Song</th>
-                  <th className="font-normal py-1.5 pr-3">Result</th>
-                  <th className="font-normal py-1.5 pr-3">Download</th>
-                  <th className="py-1.5"><span className="sr-only">Actions</span></th>
+                  <th className="hidden md:table-cell font-normal py-1.5 pr-3">Song</th>
+                  <th className="w-28 font-normal py-1.5 pr-3">Result</th>
+                  <th className="hidden lg:table-cell font-normal py-1.5 pr-3">Download</th>
+                  <th className="w-16 py-1.5"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-700/40">
@@ -233,47 +241,34 @@ function HistoryRow({ record: r, busy, onPick, onNext }: {
   const finished = isoSeconds(r.finished_at);
   return (
     <tr className="align-top">
-      <td className="py-2 pr-3 whitespace-nowrap text-slate-400" title={when ? new Date(when).toLocaleString() : ''}>
+      <td className="hidden sm:table-cell py-2 pr-3 whitespace-nowrap text-slate-400" title={when ? new Date(when).toLocaleString() : ''}>
         {ago(isoSeconds(when))}
         {started && finished && <div className="text-[11px] text-slate-600">took {clockTime(finished - started)}</div>}
       </td>
-      <td className="py-2 pr-3 max-w-[14rem]">
+      <td className="py-2 pr-3">
         <div className="text-slate-200 truncate" title={r.movie_dir}>{baseName(r.movie_dir)}</div>
-        <Link to={`/files?path=${encodeURIComponent(r.movie_dir)}`} className="text-[11px] text-slate-500 hover:text-cyan-400">
-          Open folder
-        </Link>
-      </td>
-      <td className="py-2 pr-3 max-w-[18rem]">
-        {r.video?.url ? (
-          <a href={r.video.url} target="_blank" rel="noreferrer"
-             className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 max-w-full" title={r.video.title ?? r.video.url}>
-            <span className="truncate">{r.video.title || r.video.url}</span>
-            <ExternalLink className="w-3 h-3 shrink-0" />
-          </a>
-        ) : <span className="text-slate-600">-</span>}
         <div className="text-[11px] text-slate-500 truncate">
-          {[r.video?.channel, clockTime(r.video?.duration), r.size ? formatBytes(r.size) : null].filter(Boolean).join(' · ')}
+          <span className="sm:hidden">{ago(isoSeconds(when))} · </span>
+          <Link to={`/files?path=${encodeURIComponent(r.movie_dir)}`} className="hover:text-cyan-400">Open folder</Link>
         </div>
-        {r.query && !r.video?.url && <div className="text-[11px] text-slate-500 truncate">“{r.query}”</div>}
+        <div className="md:hidden mt-1"><Song record={r} /></div>
+        {r.download && <div className="lg:hidden mt-1"><DownloadLink download={r.download} /></div>}
+      </td>
+      <td className="hidden md:table-cell py-2 pr-3">
+        <Song record={r} />
       </td>
       <td className="py-2 pr-3">
-        <span className={`whitespace-nowrap ${TONE[tone]}`}>{label}</span>
+        <span className={TONE[tone]}>{label}</span>
         {r.forced && r.status !== 'running' && <div className="text-[11px] text-slate-500">by hand</div>}
         {r.error && r.status !== 'done' && (
-          <details className="text-[11px] text-slate-500 max-w-[16rem]">
+          <details className="text-[11px] text-slate-500">
             <summary className="cursor-pointer hover:text-slate-300">why</summary>
             <pre className="whitespace-pre-wrap break-words max-h-32 overflow-y-auto">{r.error}</pre>
           </details>
         )}
       </td>
-      <td className="py-2 pr-3 max-w-[12rem]">
-        {r.download ? (
-          <Link to={downloadLink(r.download.file)} title={r.download.file}
-                className={`inline-flex items-center gap-1 max-w-full ${r.download.deleted ? 'text-slate-500 line-through' : 'text-cyan-400 hover:text-cyan-300'}`}>
-            <DownloadIcon className="w-3 h-3 shrink-0" />
-            <span className="truncate">#{r.download.id} {r.download.file}</span>
-          </Link>
-        ) : <span className="text-slate-600">-</span>}
+      <td className="hidden lg:table-cell py-2 pr-3">
+        {r.download ? <DownloadLink download={r.download} /> : <span className="text-slate-600">-</span>}
       </td>
       <td className="py-2 whitespace-nowrap text-right">
         <button onClick={onPick} title="Pick a different song"
@@ -291,3 +286,31 @@ function HistoryRow({ record: r, busy, onPick, onNext }: {
   );
 }
 
+
+function Song({ record: r }: { record: ThemeRecord }) {
+  return (
+    <>
+      {r.video?.url ? (
+        <a href={r.video.url} target="_blank" rel="noreferrer"
+           className="text-cyan-400 hover:text-cyan-300 flex items-center gap-1 min-w-0" title={r.video.title ?? r.video.url}>
+          <span className="truncate">{r.video.title || r.video.url}</span>
+          <ExternalLink className="w-3 h-3 shrink-0" />
+        </a>
+      ) : <span className="text-slate-600 hidden md:inline">-</span>}
+      <div className="text-[11px] text-slate-500 truncate">
+        {[r.video?.channel, clockTime(r.video?.duration), r.size ? formatBytes(r.size) : null].filter(Boolean).join(' · ')}
+      </div>
+      {r.query && !r.video?.url && <div className="text-[11px] text-slate-500 truncate">“{r.query}”</div>}
+    </>
+  );
+}
+
+function DownloadLink({ download }: { download: NonNullable<ThemeRecord['download']> }) {
+  return (
+    <Link to={downloadLink(download.file)} title={download.file}
+          className={`flex items-center gap-1 min-w-0 ${download.deleted ? 'text-slate-500 line-through' : 'text-cyan-400 hover:text-cyan-300'}`}>
+      <DownloadIcon className="w-3 h-3 shrink-0" />
+      <span className="truncate">#{download.id} {download.file}</span>
+    </Link>
+  );
+}
