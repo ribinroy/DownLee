@@ -7,7 +7,8 @@ import {
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
   reorderRenameRules, testRenameRules, applyRenameRules,
-  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder,
+  fetchFolderOptions, saveFolderOptions, previewOrganizeFolder, fetchFolderActivity, refetchTheme, searchThemes, fetchThemeHistory,
+  type ThemeTarget, type ThemeHistoryFilter,
   type RenameRuleInput, type FolderOptions, type DestinationFolder,
 } from '../api';
 import { qk } from '../api/queryKeys';
@@ -265,4 +266,46 @@ export function useSaveFolderOptions() {
 
 export function usePreviewOrganizeFolder() {
   return useMutation({ mutationFn: (path: string) => previewOrganizeFolder(path) });
+}
+
+/** The movie-folders worker: polled every 2s while something runs or
+ *  waits, every 15s otherwise (a download starting is what wakes it). */
+export function useFolderActivity() {
+  return useQuery({
+    queryKey: qk.folderActivity(),
+    queryFn: fetchFolderActivity,
+    staleTime: 0,
+    refetchInterval: q => (q.state.data && (q.state.data.current || q.state.data.queued.length) ? 2000 : 15000),
+  });
+}
+
+/** Fetch a theme again, or take a picked video (`url`). The worker's new
+ *  state comes back with the answer and goes straight into the cache. */
+export function useRefetchTheme() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (vars: { target: ThemeTarget; url?: string }) => refetchTheme(vars.target, vars.url),
+    onSuccess: ({ current, queued, recent }) => {
+      qc.setQueryData(qk.folderActivity(), { current, queued, recent });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
+    },
+  });
+}
+
+/** YouTube candidates to pick a theme from. */
+export function useSearchThemes() {
+  return useMutation({
+    mutationFn: (vars: { target: ThemeTarget; query?: string }) => searchThemes(vars.target, vars.query),
+  });
+}
+
+/** The theme_downloads table, newest first. Polled while a fetch runs. */
+export function useThemeHistory(limit: number, status: ThemeHistoryFilter, search: string, live: boolean) {
+  return useQuery({
+    queryKey: qk.themeHistory(limit, status, search),
+    queryFn: () => fetchThemeHistory({ limit, status, search }),
+    staleTime: 0,
+    placeholderData: prev => prev,
+    refetchInterval: live ? 3000 : 30000,
+  });
 }

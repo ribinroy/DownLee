@@ -96,6 +96,10 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       },
       onMeta: (m) => mergeById(m.message_id, { file_meta: m.file_meta }),
       onFileCount: (f) => mergeById(f.message_id, { file_count: f.file_count }),
+      // A failed fetch doesn't take the badge off a movie that has a theme
+      onTheme: (t) => patchDownloads(list => list.map(d => (
+        d.message_id !== t.message_id || (t.theme.status !== 'done' && t.theme.status !== 'running'
+          && d.theme?.status === 'done') ? d : { ...d, theme: t.theme }))),
       onStats: (stats) => qc.setQueryData(qk.stats(), stats),
       onQueueChanged: refreshQueue,
       onConnect: () => {

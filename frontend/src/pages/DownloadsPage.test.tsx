@@ -27,7 +27,7 @@ vi.mock('../components/DownloadQueue', () => ({
 
 function LocationProbe() {
   const loc = useLocation();
-  return <output data-testid="location">{loc.pathname}</output>;
+  return <output data-testid="location" data-search={loc.search}>{loc.pathname}</output>;
 }
 
 const makeContext = (over: Partial<LayoutContext> = {}): LayoutContext => ({
@@ -42,10 +42,10 @@ const makeContext = (over: Partial<LayoutContext> = {}): LayoutContext => ({
   ...over,
 });
 
-const renderPage = (over: Partial<LayoutContext> = {}) => {
+const renderPage = (over: Partial<LayoutContext> = {}, url = '/') => {
   const ctx = makeContext(over);
   vi.mocked(useLayoutContext).mockReturnValue(ctx);
-  const utils = render(<MemoryRouter><DownloadsPage /><LocationProbe /></MemoryRouter>);
+  const utils = render(<MemoryRouter initialEntries={[url]}><DownloadsPage /><LocationProbe /></MemoryRouter>);
   return { ...utils, ctx };
 };
 
@@ -290,5 +290,18 @@ describe('DownloadsPage - floating buttons and the modal', () => {
     expect(screen.getByTestId('queue')).toHaveAttribute('data-class', 'bottom-36 sm:bottom-[10.5rem]');
     fireEvent.click(screen.getByText('VPS files').previousElementSibling!);
     expect(screen.getByTestId('location')).toHaveTextContent('/vps');
+  });
+});
+
+describe('DownloadsPage - a link to one download', () => {
+  it('/?q= searches for it and drops the parameter', () => {
+    const { ctx } = renderPage({}, '/?q=Dune.2021.mkv');
+    expect(ctx.setSearch).toHaveBeenCalledWith('Dune.2021.mkv');
+    expect(screen.getByTestId('location')).toHaveAttribute('data-search', '');
+  });
+
+  it('without it, the search is left alone', () => {
+    const { ctx } = renderPage();
+    expect(ctx.setSearch).not.toHaveBeenCalled();
   });
 });

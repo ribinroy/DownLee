@@ -31,6 +31,7 @@ import { formatBytes, formatTime, formatSpeed } from '../utils/format';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { TransferFilesModal } from './TransferFilesModal';
+import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
 
@@ -827,6 +828,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </a>
               </Tooltip>
             )}
+            <ThemeBadge download={download} />
             {multiFile && (
               <Tooltip content="See the files in this transfer">
                 <button
@@ -891,6 +893,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </Tooltip>
               );
             })()}
+            <ThemeBadge download={download} compact />
             {multiFile && (
               <button onClick={() => setFilesOpen(true)} className="flex items-center gap-1 text-cyan-400">
                 <Files className="w-3 h-3" />

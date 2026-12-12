@@ -405,6 +405,52 @@ def _apply_download_update(download, changes):
         download.queue_position = None
 
 
+class ThemeDownload(Base):
+    """One theme-song fetch (backend/movie_folders.py): which movie folder,
+    the search, the YouTube video it took and how it went - Settings ->
+    Folders -> Activity. Linked to the download that set it off when there
+    is one (a movie downloaded into its own folder, or found by the
+    organiser); NULL for a folder that came from nowhere DownLee knows.
+    A log, not a record anyone depends on: never soft-deleted."""
+    __tablename__ = 'theme_downloads'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    download_id = Column(Integer, nullable=True, index=True)
+    movie_dir = Column(String(1000), nullable=False, index=True)
+    query = Column(String(500), nullable=True)
+    # running | done | exists | not_found | failed | recent_failure | no_title | error
+    status = Column(String(20), nullable=False, default='running', index=True)
+    forced = Column(Boolean, default=False)      # "fetch again"
+    replaced = Column(Boolean, default=False)    # an earlier theme.mp3 was replaced
+    video_id = Column(String(64), nullable=True)
+    video_title = Column(String(500), nullable=True)
+    video_url = Column(String(500), nullable=True)
+    video_channel = Column(String(300), nullable=True)
+    duration = Column(Integer, nullable=True)    # seconds
+    size = Column(BigInteger, nullable=True)     # bytes of theme.mp3
+    error = Column(Text, nullable=True)
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    def to_dict(self, download=None):
+        return {
+            'id': self.id,
+            'download_id': self.download_id,
+            'download': download,
+            'movie_dir': self.movie_dir,
+            'query': self.query,
+            'status': self.status,
+            'forced': bool(self.forced),
+            'replaced': bool(self.replaced),
+            'video': {'id': self.video_id, 'title': self.video_title, 'url': self.video_url,
+                      'channel': self.video_channel, 'duration': self.duration} if self.video_url else None,
+            'size': self.size,
+            'error': self.error,
+            'started_at': f"{self.started_at.isoformat()}Z" if self.started_at else None,
+            'finished_at': f"{self.finished_at.isoformat()}Z" if self.finished_at else None,
+        }
+
+
 class SpeedTest(Base):
     """One speed-test run, either kind: `browser` (a device <-> this box,
     timed by that device and posted here) or `internet` (this box -> the
@@ -1214,6 +1260,115 @@ class DatabaseManager:
             self.close_session()
 
     # --- speed tests -----------------------------------------------------
+    # --- Theme downloads (movie_folders) -----------------------------------
+
+    THEME_FIELDS = ('download_id', 'movie_dir', 'query', 'status', 'forced', 'replaced', 'video_id',
+                    'video_title', 'video_url', 'video_channel', 'duration', 'size', 'error', 'finished_at')
+
+    def add_theme_download(self, movie_dir, **fields):
+        session = self.get_session()
+        try:
+            row = ThemeDownload(movie_dir=str(movie_dir)[:1000], started_at=datetime.utcnow(),
+                                **{k: v for k, v in fields.items() if k in self.THEME_FIELDS})
+            session.add(row)
+            session.commit()
+            return row.to_dict()
+        finally:
+            self.close_session()
+
+    def update_theme_download(self, theme_id, **fields):
+        session = self.get_session()
+        try:
+            row = session.query(ThemeDownload).filter_by(id=theme_id).first()
+            if not row:
+                return None
+            for key, value in fields.items():
+                if key in self.THEME_FIELDS:
+                    setattr(row, key, value)
+            session.commit()
+            return row.to_dict()
+        finally:
+            self.close_session()
+
+    def get_theme_downloads(self, limit=50, offset=0, status=None, search=None):
+        """Newest first -> {items, total}. Each item carries a small summary of
+        its download ({id, file, status, deleted}) when it is linked to one.
+        `status` filters ('failed' covers every way of not getting a theme),
+        `search` matches the folder, the query or the video title."""
+        from sqlalchemy import or_
+        session = self.get_session()
+        try:
+            q = session.query(ThemeDownload)
+            if status == 'failed':
+                q = q.filter(ThemeDownload.status.in_(('not_found', 'failed', 'no_title', 'error')))
+            elif status:
+                q = q.filter(ThemeDownload.status == status)
+            if search:
+                like = f"%{search}%"
+                q = q.filter(or_(ThemeDownload.movie_dir.ilike(like), ThemeDownload.query.ilike(like),
+                                 ThemeDownload.video_title.ilike(like)))
+            total = q.count()
+            rows = q.order_by(ThemeDownload.started_at.desc(), ThemeDownload.id.desc()) \
+                .offset(max(0, int(offset))).limit(max(1, min(int(limit), 500))).all()
+            ids = {r.download_id for r in rows if r.download_id}
+            downloads = {}
+            if ids:
+                for d in session.query(Download).filter(Download.id.in_(ids)).all():
+                    downloads[d.id] = {'id': d.id, 'file': d.file, 'status': d.status,
+                                       'downloaded_from': d.downloaded_from or 'telegram',
+                                       'deleted': d.deleted_at is not None}
+            return {'items': [r.to_dict(downloads.get(r.download_id)) for r in rows], 'total': total}
+        finally:
+            self.close_session()
+
+    def get_latest_themes(self, download_ids):
+        """{download_id: its latest theme row} for the downloads list's badge.
+        A fetch that found nothing doesn't hide a theme fetched before it:
+        the latest *successful* row wins, else the latest row of any kind."""
+        ids = [i for i in download_ids if i]
+        if not ids:
+            return {}
+        session = self.get_session()
+        try:
+            rows = session.query(ThemeDownload).filter(ThemeDownload.download_id.in_(ids)) \
+                .order_by(ThemeDownload.started_at.desc(), ThemeDownload.id.desc()).all()
+            out = {}
+            for r in rows:
+                have = out.get(r.download_id)
+                if have is None or (have['status'] != 'done' and r.status == 'done'
+                                    and have['status'] != 'running'):
+                    out[r.download_id] = r.to_dict()
+            return out
+        finally:
+            self.close_session()
+
+    def get_theme_video_ids(self, movie_dir):
+        """Every video already taken for a movie folder - "fetch again" skips them."""
+        session = self.get_session()
+        try:
+            rows = session.query(ThemeDownload.video_id).filter(
+                ThemeDownload.movie_dir == str(movie_dir), ThemeDownload.video_id.isnot(None),
+                ThemeDownload.status == 'done').order_by(ThemeDownload.id).all()
+            return list(dict.fromkeys(r[0] for r in rows))
+        finally:
+            self.close_session()
+
+    def find_download_for_dir(self, movie_dir):
+        """The finished, live download a movie folder belongs to, if any: one
+        written into it as its own folder, or a folder pull that is it."""
+        from pathlib import Path as _P
+        from sqlalchemy import or_
+        movie_dir = _P(str(movie_dir))
+        name = movie_dir.name
+        session = self.get_session()
+        try:
+            rows = session.query(Download).filter(
+                Download.deleted_at == None,  # noqa: E711
+                or_(Download.subfolder == name, Download.file == name)).order_by(Download.id.desc()).all()
+            return [r.to_dict() for r in rows]
+        finally:
+            self.close_session()
+
     def add_speed_test(self, kind, ping=None, download_mbps=0.0, upload_mbps=0.0,
                        download_bytes=0, upload_bytes=0, client=None, ip=None, meta=None):
         """Record one run. `ping` is {min, avg, max, jitter}; `meta` any dict."""

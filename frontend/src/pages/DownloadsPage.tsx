@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Search, Download, Loader2, Plus, X, HardDrive, Magnet, AlertCircle } from 'lucide-react';
 import { useLayoutContext } from '../components/Layout';
 import { ROUTES } from '../routes';
@@ -40,6 +40,16 @@ export function DownloadsPage() {
   useEffect(() => {
     searchRef.current?.focus();
   }, []);
+
+  // `/?q=<text>` opens the list searched for it (a link to one download,
+  // e.g. from the theme history); the parameter is dropped once applied
+  const [params, setParams] = useSearchParams();
+  const linkedQuery = params.get('q');
+  useEffect(() => {
+    if (linkedQuery === null) return;
+    setSearch(linkedQuery);
+    setParams(p => { const next = new URLSearchParams(p); next.delete('q'); return next; }, { replace: true });
+  }, [linkedQuery, setSearch, setParams]);
 
   // Scroll to load more
   useEffect(() => {

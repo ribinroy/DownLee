@@ -39,6 +39,8 @@ export interface Download {
   file_count?: number | null;
   /** Folder of its own a movie was written into (<dest>/<subfolder>/<file>); null = straight in the destination */
   subfolder?: string | null;
+  /** The movie's theme song (latest fetch; a done one wins over a later miss) - movie folders */
+  theme?: import('../api').ThemeRecord | null;
   thumb_count: number;  // Number of thumbnail images available
   hidden?: boolean;  // Computed: source/watchfolder is secured
   dest_folder?: string | null;  // Computed: configured destination folder

@@ -256,7 +256,8 @@ def test_a_movie_in_its_own_folder_gets_its_theme_when_the_download_starts(lib, 
     assert movie_worker.keys() == [('event', 'm1', 'start')]
     movie_worker.jobs.pop(0)[1]()
     assert movie_worker.keys() == [('theme', str(lib / 'Dune.2021'))]
-    assert movie_worker.jobs[0][2] == (str(lib / 'Dune.2021'), 'Dune.2021.mkv')
+    rec = db.get_download_by_message_id('m1')
+    assert movie_worker.jobs[0][2] == (str(lib / 'Dune.2021'), 'Dune.2021.mkv', False, rec['id'])
 
 
 def test_a_folder_pull_gets_its_theme_when_it_ends_and_holds_a_video(lib, db, movie_worker):
@@ -420,3 +421,383 @@ def test_the_organize_route(client, auth, db, lib, movie_worker):
 
 def test_the_folders_routes_need_a_login(client):
     assert client.get('/api/settings/folders').status_code == 401
+
+
+# --- activity: what the worker is doing -------------------------------------
+
+def picked_line(title='Main Theme', vid='abc123', url='https://youtu.be/abc123', duration='244.0', channel='Chan'):
+    return f'[download] x\nDOWNLEE_THEME\t{title}\t{url}\t{duration}\t{channel}\t{vid}\n'
+
+
+def fake_ytdlp_picking(monkeypatch, picks):
+    """yt-dlp that takes the first of `picks` not ruled out by the match filter."""
+    calls = []
+
+    def run(cmd, timeout):
+        calls.append(cmd)
+        flt = cmd[cmd.index('--match-filter') + 1]
+        for vid in picks:
+            if f"id != '{vid}'" not in flt:
+                out = Path(cmd[cmd.index('-o') + 1]).parent
+                (out / 'theme.mp3').write_bytes(vid.encode())
+                return SimpleNamespace(returncode=0, stdout=picked_line(title=f'T {vid}', vid=vid), stderr='')
+        return SimpleNamespace(returncode=101, stdout='', stderr='WARNING: x\nERROR: nothing left\n')
+    monkeypatch.setattr(mf, '_run', run)
+    monkeypatch.setattr(mf, '_ytdlp_path', lambda: 'yt-dlp')
+    return calls
+
+
+def test_the_fetch_reports_the_video_it_took(monkeypatch, tmp_path):
+    fake_ytdlp_picking(monkeypatch, ['aaa'])
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'Dune', 'Dune.2021.mkv', detail=detail) == 'done'
+    assert detail == {'query': 'Dune 2021 theme song', 'replaced': False, 'size': 3, 'video': {
+        'title': 'T aaa', 'url': 'https://youtu.be/abc123', 'id': 'aaa', 'duration': 244, 'channel': 'Chan'}}
+
+
+def test_fetching_again_replaces_the_theme_and_skips_earlier_picks(monkeypatch, tmp_path):
+    calls = fake_ytdlp_picking(monkeypatch, ['aaa', 'bbb'])
+    movie = tmp_path / 'Dune'
+    assert mf.fetch_theme(movie, 'Dune.mkv') == 'done'
+    assert mf.fetch_theme(movie, 'Dune.mkv') == 'exists'
+    detail = {}
+    assert mf.fetch_theme(movie, 'Dune.mkv', force=True, detail=detail, skip_ids=['aaa', 'bad id!']) == 'done'
+    assert (movie / 'theme.mp3').read_bytes() == b'bbb'
+    assert detail['replaced'] is True and detail['skipped_videos'] == 1     # an unsafe id is dropped
+    assert calls[1][1] == 'ytsearch6:Dune movie theme song'
+    # Nothing left: the theme already there is kept, the reason reported
+    detail = {}
+    assert mf.fetch_theme(movie, 'Dune.mkv', force=True, detail=detail, skip_ids=['aaa', 'bbb']) == 'not_found'
+    assert (movie / 'theme.mp3').read_bytes() == b'bbb'
+    assert detail['error'] == 'WARNING: x\nERROR: nothing left'
+    # ... and a forced fetch ignores the "nothing found recently" memory
+    assert mf.fetch_theme(movie, 'Dune.mkv', force=True, skip_ids=['aaa', 'bbb']) == 'not_found'
+
+
+def test_a_recent_failure_says_when_it_retries(monkeypatch, tmp_path):
+    fake_ytdlp(monkeypatch, write=False, returncode=1)
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'D', 'D.mkv', detail=detail) == 'not_found'
+    assert detail['error'] == 'No video of the right length'
+    detail = {}
+    assert mf.fetch_theme(tmp_path / 'D', 'D.mkv', detail=detail) == 'recent_failure'
+    assert detail['retry_at'] > time.time()
+
+
+def test_picked_parses_ytdlp_output():
+    assert mf._picked('nothing') is None
+    assert mf._picked('DOWNLEE_THEME\tT\t\tNA\tNA\t') == {
+        'title': 'T', 'url': None, 'id': None, 'duration': None, 'channel': None}
+
+
+def test_the_worker_lists_running_waiting_and_finished_jobs():
+    import threading
+    worker = mf._Worker()
+    gate, started = threading.Event(), threading.Event()
+
+    def slow():
+        started.set()
+        gate.wait(5)
+        return {'status': 'done', 'query': 'q', 'video': {'title': 't'}}
+
+    assert worker.submit(('theme', '/m/A'), slow, name='A')
+    assert started.wait(5)
+    assert worker.submit(('organize', '/m'), lambda: {'moved': [1, 2], 'skipped': [], 'themes': [3]})
+    assert worker.submit(('event', 'x', 'start'), lambda: None)
+    assert not worker.submit(('organize', '/m'), lambda: None)          # already waiting
+
+    snap = worker.snapshot()
+    assert snap['current']['kind'] == 'theme' and snap['current']['target'] == '/m/A'
+    assert snap['current']['name'] == 'A' and 'started_at' in snap['current']
+    assert [j['kind'] for j in snap['queued']] == ['organize']          # events aren't listed
+    gate.set()
+
+    def boom():
+        raise RuntimeError('kaput')
+    worker.submit(('theme', '/m/B'), boom)
+    deadline = time.time() + 5
+    while len(worker.snapshot()['recent']) < 3 and time.time() < deadline:
+        time.sleep(0.02)
+    recent = worker.snapshot()['recent']
+    assert [(j['kind'], j['status']) for j in recent] == [('theme', 'error'), ('organize', 'done'), ('theme', 'done')]
+    assert recent[0]['error'] == 'kaput'
+    assert recent[1]['moved'] == 2 and recent[1]['themes'] == 1
+    assert recent[2]['video'] == {'title': 't'} and recent[2]['finished_at'] >= recent[2]['started_at']
+    assert worker.snapshot()['current'] is None
+
+
+def test_the_worker_keeps_the_last_jobs_only(monkeypatch):
+    monkeypatch.setattr(mf, 'RECENT_JOBS', 2)
+    worker = mf._Worker()
+    for i in range(4):
+        worker.submit(('theme', f'/m/{i}'), lambda: 'plain return')
+    deadline = time.time() + 5
+    while (worker.snapshot()['queued'] or worker.snapshot()['current']) and time.time() < deadline:
+        time.sleep(0.02)
+    time.sleep(0.05)
+    recent = worker.snapshot()['recent']
+    assert [j['target'] for j in recent] == ['/m/3', '/m/2'] and recent[0]['status'] == 'done'
+
+
+def test_a_forced_theme_is_queued_even_with_one_there(lib, movie_worker):
+    (lib / 'A').mkdir()
+    (lib / 'A' / 'theme.mp3').write_bytes(b'ID3')
+    assert mf.request_theme(lib / 'A', force=True) is True
+    key, fn, args = movie_worker.jobs[0]
+    assert key == ('theme', str(lib / 'A')) and args == (str(lib / 'A'), None, True, None)
+
+
+def test_every_fetch_is_logged_and_linked_to_its_download(db, lib, monkeypatch):
+    fake_ytdlp_picking(monkeypatch, ['aaa', 'bbb'])
+    rec = db.add_download(file='Dune.2021.mkv', status='done', downloaded_from='vps',
+                          message_id='d1', dest_base=str(lib), subfolder='Dune.2021')
+    movie = str(lib / 'Dune.2021')
+
+    out = mf._theme_job(movie, 'Dune.2021.mkv')            # no id given: found from the folder
+    assert out['status'] == 'done' and out['download_id'] == rec['id'] and out['video']['id'] == 'aaa'
+    history = db.get_theme_downloads()
+    assert history['total'] == 1
+    row = history['items'][0]
+    assert row['status'] == 'done' and row['download_id'] == rec['id'] and row['movie_dir'] == movie
+    assert row['download'] == {'id': rec['id'], 'file': 'Dune.2021.mkv', 'status': 'done',
+                               'downloaded_from': 'vps', 'deleted': False}
+    assert row['video']['title'] == 'T aaa' and row['size'] == 3 and row['finished_at']
+    assert row['query'] == 'Dune 2021 theme song' and row['forced'] is False
+
+    # Nothing to do: reported, not logged
+    assert mf._theme_job(movie, 'Dune.2021.mkv') == {'status': 'exists'}
+    assert db.get_theme_downloads()['total'] == 1
+
+    # Fetch again: the table says which video to skip - across restarts too
+    out = mf._theme_job(movie, 'Dune.2021.mkv', force=True)
+    assert out['video']['id'] == 'bbb' and out['skipped_videos'] == 1
+    assert db.get_theme_video_ids(movie) == ['aaa', 'bbb']
+    latest = db.get_theme_downloads()['items'][0]
+    assert latest['forced'] is True and latest['replaced'] is True
+
+    # A miss is logged with the reason, then remembered for a while
+    out = mf._theme_job(movie, 'Dune.2021.mkv', force=True)
+    assert out['status'] == 'not_found'
+    assert db.get_theme_downloads(status='failed')['items'][0]['error'] == 'WARNING: x\nERROR: nothing left'
+    other = str(lib / 'Obscure')
+    fake_ytdlp(monkeypatch, write=False, returncode=1)
+    mf._theme_job(other, 'Obscure.mkv')
+    assert mf._theme_job(other, 'Obscure.mkv')['status'] == 'recent_failure'
+    assert db.get_theme_downloads()['total'] == 4
+    assert db.get_theme_downloads()['items'][0]['download_id'] is None   # no download behind it
+
+    # Filters and paging
+    assert db.get_theme_downloads(status='done')['total'] == 2
+    assert db.get_theme_downloads(search='obscure')['total'] == 1
+    assert db.get_theme_downloads(search='T bbb')['total'] == 1
+    page = db.get_theme_downloads(limit=1, offset=1)
+    assert len(page['items']) == 1 and page['total'] == 4
+
+
+def test_a_crashing_fetch_leaves_an_error_row_not_a_running_one(db, tmp_path, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError('kaput')
+    monkeypatch.setattr(mf, 'fetch_theme', boom)
+    with pytest.raises(RuntimeError):
+        mf._theme_job(str(tmp_path / 'X'), 'X.mkv')
+    row = db.get_theme_downloads()['items'][0]
+    assert row['status'] == 'error' and row['error'] == 'kaput' and row['finished_at']
+
+
+def test_which_download_a_folder_belongs_to(db, lib):
+    single = db.add_download(file='A.mkv', status='done', downloaded_from='vps', message_id='a',
+                             dest_base=str(lib), subfolder='A')
+    pull = db.add_download(file='B.2020', status='done', downloaded_from='vps', message_id='b',
+                           dest_base=str(lib))
+    db.add_download(file='C.mkv', status='done', downloaded_from='vps', message_id='c',
+                    dest_base='/elsewhere', subfolder='C')
+    assert mf.download_for_dir(lib / 'A') == single['id']
+    assert mf.download_for_dir(lib / 'B.2020') == pull['id']
+    assert mf.download_for_dir(lib / 'C') is None                 # same name, other folder
+    assert mf.download_for_dir(lib / 'Nope') is None
+
+
+def test_an_event_passes_its_download_on(lib, db, movie_worker):
+    rec = db.add_download(file='Movie.2024', status='done', downloaded_from='vps', message_id='f9',
+                          dest_base=str(lib))
+    (lib / 'Movie.2024').mkdir()
+    (lib / 'Movie.2024' / 'm.mkv').write_bytes(b'v')
+    mf.handle_event(rec, 'done')
+    assert movie_worker.jobs[0][2] == (str(lib / 'Movie.2024'), 'Movie.2024', False, rec['id'])
+
+
+def test_the_theme_history_route(client, auth, db, tmp_path):
+    db.add_theme_download(str(tmp_path / 'A'), status='done', video_url='https://y/1', video_title='A theme')
+    db.add_theme_download(str(tmp_path / 'B'), status='not_found', error='none')
+    body = client.get('/api/settings/folders/themes', headers=auth).get_json()
+    assert body['total'] == 2 and [i['movie_dir'] for i in body['items']] == [str(tmp_path / 'B'), str(tmp_path / 'A')]
+    assert body['items'][1]['video']['title'] == 'A theme' and body['items'][0]['video'] is None
+    body = client.get('/api/settings/folders/themes?status=failed&search=B&limit=5', headers=auth).get_json()
+    assert body['total'] == 1
+    assert client.get('/api/settings/folders/themes?limit=x', headers=auth).status_code == 400
+    assert client.get('/api/settings/folders/themes').status_code == 401
+
+
+def test_the_activity_and_fetch_again_routes(client, auth, lib, movie_worker):
+    body = client.get('/api/settings/folders/activity', headers=auth).get_json()
+    assert body == {'current': None, 'queued': [], 'recent': []}
+    (lib / 'A').mkdir()
+    res = client.post('/api/settings/folders/theme', headers=auth, json={'path': str(lib / 'A')})
+    body = res.get_json()
+    assert body['started'] is True and body['queued'] == [{'kind': 'theme', 'target': str(lib / 'A')}]
+    assert client.post('/api/settings/folders/theme', headers=auth, json={'path': 'x'}).status_code == 400
+    assert client.post('/api/settings/folders/theme', headers=auth,
+                       json={'path': str(lib / 'nope')}).status_code == 404
+    assert client.get('/api/settings/folders/activity').status_code == 401
+
+
+# --- picking a theme by hand ------------------------------------------------
+
+def test_search_themes_lists_candidates(monkeypatch):
+    calls = []
+
+    def run(cmd, timeout):
+        calls.append(cmd)
+        lines = [
+            json.dumps({'id': 'a1', 'title': 'Main Theme', 'url': 'https://www.youtube.com/watch?v=a1',
+                        'duration': 244.0, 'channel': 'Studio'}),
+            'not json',
+            json.dumps({'id': 'b2', 'title': 'Suite', 'duration': 'x', 'uploader': 'Someone'}),
+            json.dumps({'title': 'no url at all'}),
+        ]
+        return SimpleNamespace(returncode=0, stdout='\n'.join(lines), stderr='')
+    monkeypatch.setattr(mf, '_run', run)
+    monkeypatch.setattr(mf, '_ytdlp_path', lambda: 'yt-dlp')
+    assert mf.search_themes(' Dune theme ', limit=50) == [
+        {'id': 'a1', 'title': 'Main Theme', 'url': 'https://www.youtube.com/watch?v=a1', 'duration': 244, 'channel': 'Studio'},
+        {'id': 'b2', 'title': 'Suite', 'url': 'https://www.youtube.com/watch?v=b2', 'duration': None, 'channel': 'Someone'},
+    ]
+    assert calls[0][1] == 'ytsearch20:Dune theme' and '--flat-playlist' in calls[0]
+
+
+def test_search_themes_failures(monkeypatch):
+    monkeypatch.setattr(mf, '_ytdlp_path', lambda: 'yt-dlp')
+    with pytest.raises(ValueError, match='Nothing to search'):
+        mf.search_themes('  ')
+    monkeypatch.setattr(mf, '_run', lambda cmd, timeout: SimpleNamespace(returncode=1, stdout='', stderr='ERROR: blocked'))
+    with pytest.raises(ValueError, match='blocked'):
+        mf.search_themes('x')
+    monkeypatch.setattr(mf, '_run', lambda cmd, timeout: SimpleNamespace(returncode=0, stdout='', stderr=''))
+    assert mf.search_themes('x') == []
+
+    def broken(cmd, timeout):
+        raise OSError('no yt-dlp')
+    monkeypatch.setattr(mf, '_run', broken)
+    with pytest.raises(ValueError, match='could not run'):
+        mf.search_themes('x')
+
+
+def test_a_picked_url_is_taken_as_it_is(monkeypatch, tmp_path, db):
+    calls = fake_ytdlp(monkeypatch)
+    movie = tmp_path / 'Dune'
+    movie.mkdir()
+    (movie / 'theme.mp3').write_bytes(b'old')
+    detail = {}
+    assert mf.fetch_theme(movie, url='https://youtu.be/xyz', detail=detail) == 'done'   # replaces, no force needed
+    cmd = calls[0]
+    assert cmd[1] == 'https://youtu.be/xyz' and '--match-filter' not in cmd
+    assert detail['query'] == 'https://youtu.be/xyz' and detail['replaced'] is True
+
+    out = mf._theme_job(str(movie), None, url='https://youtu.be/xyz')
+    assert out['status'] == 'done'
+    row = db.get_theme_downloads()['items'][0]
+    assert row['query'] == 'https://youtu.be/xyz' and row['forced'] is True
+
+    fake_ytdlp(monkeypatch, write=False, returncode=1)
+    detail = {}
+    assert mf.fetch_theme(movie, url='https://youtu.be/bad', detail=detail) == 'not_found'
+    assert detail['error'] == 'That video could not be fetched'
+
+
+def test_request_theme_with_a_url(lib, movie_worker):
+    (lib / 'A').mkdir()
+    (lib / 'A' / 'theme.mp3').write_bytes(b'ID3')
+    assert mf.request_theme(lib / 'A', 'A.mkv', url='https://y/1', download_id=7) is True
+    assert movie_worker.jobs[0][2] == (str(lib / 'A'), 'A.mkv', False, 7, 'https://y/1')
+
+
+def test_theme_target_of_a_download(lib, db):
+    assert mf.theme_target(None) == (None, None)
+    single = {'file': 'A.mkv', 'downloaded_from': 'vps', 'dest_base': str(lib), 'subfolder': 'A'}
+    assert mf.theme_target(single) == (lib / 'A', 'A.mkv')
+    assert mf.theme_target({'file': 'B.mkv', 'dest_base': str(lib)}) == (None, None)
+
+
+def test_theme_changes_reach_the_downloads_list(db, lib, monkeypatch):
+    import backend.web_app.base as base
+    emitted = []
+    monkeypatch.setattr(base, 'socketio', SimpleNamespace(emit=lambda e, d: emitted.append((e, d))))
+    fake_ytdlp_picking(monkeypatch, ['aaa'])
+    rec = db.add_download(file='A.mkv', status='done', downloaded_from='vps', message_id='uuid-a',
+                          dest_base=str(lib), subfolder='A')
+    mf._theme_job(str(lib / 'A'), 'A.mkv', download_id=rec['id'])
+    assert [(e, d['message_id'], d['theme']['status']) for e, d in emitted] == [
+        ('download:theme', 'uuid-a', 'running'), ('download:theme', 'uuid-a', 'done')]
+    mf._emit_theme(None, {'x': 1})                        # nothing to tell
+    mf._emit_theme(99999, {'x': 1})                       # gone
+    assert len(emitted) == 2
+    monkeypatch.setattr(base, 'socketio', SimpleNamespace(emit=lambda e, d: 1 / 0))
+    mf._emit_theme(rec['id'], {'x': 1})                   # never raises
+
+
+def test_latest_theme_per_download(db, tmp_path):
+    a = db.add_download(file='A.mkv', status='done', message_id='a')
+    b = db.add_download(file='B.mkv', status='done', message_id='b')
+    db.add_theme_download(str(tmp_path / 'A'), download_id=a['id'], status='done', video_url='https://y/1')
+    db.add_theme_download(str(tmp_path / 'A'), download_id=a['id'], status='not_found')     # a miss later
+    db.add_theme_download(str(tmp_path / 'B'), download_id=b['id'], status='done', video_url='https://y/2')
+    db.add_theme_download(str(tmp_path / 'B'), download_id=b['id'], status='running')
+    latest = db.get_latest_themes([a['id'], b['id'], None])
+    assert latest[a['id']]['status'] == 'done'           # the miss doesn't hide the theme there
+    assert latest[b['id']]['status'] == 'running'        # a fetch in progress shows
+    assert db.get_latest_themes([]) == {}
+
+
+def test_the_downloads_list_carries_each_movies_theme(client, auth, db, tmp_path):
+    a = db.add_download(file='A.mkv', status='done', message_id='a')
+    db.add_download(file='B.mkv', status='done', message_id='b')
+    db.add_theme_download(str(tmp_path / 'A'), download_id=a['id'], status='done',
+                          video_url='https://y/1', video_title='A theme')
+    items = {d['file']: d for d in client.get('/api/downloads', headers=auth).get_json()['downloads']}
+    assert items['A.mkv']['theme']['video']['title'] == 'A theme'
+    assert items['B.mkv']['theme'] is None
+
+
+def test_the_pick_and_search_routes(client, auth, db, lib, movie_worker, monkeypatch):
+    rec = db.add_download(file='Dune.2021.mkv', status='done', downloaded_from='vps', message_id='d',
+                          dest_base=str(lib), subfolder='Dune.2021')
+    flat = db.add_download(file='Flat.mkv', status='done', downloaded_from='vps', message_id='f',
+                           dest_base=str(lib))
+    searched = []
+
+    def fake_search(query, limit=8):
+        searched.append(query)
+        return [{'id': 'a', 'title': 't', 'url': 'https://y/a', 'duration': 60, 'channel': None}]
+    monkeypatch.setattr(mf, 'search_themes', fake_search)
+    post = lambda path, body: client.post(path, headers=auth, json=body)
+
+    body = post('/api/settings/folders/theme/search', {'download_id': rec['id']}).get_json()
+    assert body['query'] == 'Dune 2021 theme song' and body['path'] == str(lib / 'Dune.2021')
+    assert body['results'][0]['url'] == 'https://y/a'
+    body = post('/api/settings/folders/theme/search', {'path': str(lib), 'query': 'my own words'}).get_json()
+    assert searched[-1] == 'my own words'
+    monkeypatch.setattr(mf, 'search_themes', lambda q, limit=8: (_ for _ in ()).throw(ValueError('blocked')))
+    res = post('/api/settings/folders/theme/search', {'download_id': rec['id']})
+    assert res.status_code == 502 and res.get_json()['error'] == 'blocked'
+    (lib / '1080p').mkdir()
+    assert post('/api/settings/folders/theme/search', {'path': str(lib / '1080p')}).status_code == 400
+
+    res = post('/api/settings/folders/theme', {'download_id': rec['id'], 'url': 'https://y/a'})
+    assert res.get_json()['started'] is True and res.get_json()['path'] == str(lib / 'Dune.2021')
+    key, _fn, args = movie_worker.jobs[0]
+    assert args == (str(lib / 'Dune.2021'), 'Dune.2021.mkv', True, rec['id'], 'https://y/a')
+    assert post('/api/settings/folders/theme', {'download_id': rec['id'], 'url': 'ftp://x'}).status_code == 400
+    assert post('/api/settings/folders/theme', {'download_id': flat['id']}).status_code == 400   # not in its own folder
+    assert post('/api/settings/folders/theme', {'download_id': 'x'}).status_code == 404
+    assert post('/api/settings/folders/theme', {'download_id': 999}).status_code == 404
+    assert client.post('/api/settings/folders/theme/search', json={}).status_code == 401

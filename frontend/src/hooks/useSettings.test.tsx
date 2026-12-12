@@ -9,7 +9,8 @@ import {
   useUsers, useSyncUsers, useUpdateUserRole, useBotQueries, useSaveBotQuery, useDeleteBotQuery, useTestBotQuery,
   useRenameRules, useCreateRenameRule, useUpdateRenameRule, useDeleteRenameRule, useReorderRenameRules,
   useRenamePreview, useApplyRenameRules, useJobSchedules, useSaveJobSchedule,
-  useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder,
+  useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder, useFolderActivity, useRefetchTheme,
+  useSearchThemes, useThemeHistory,
 } from './useSettings';
 
 vi.mock('../api', () => ({
@@ -22,6 +23,7 @@ vi.mock('../api', () => ({
   fetchRenameRules: vi.fn(), createRenameRule: vi.fn(), updateRenameRule: vi.fn(), deleteRenameRule: vi.fn(),
   reorderRenameRules: vi.fn(), testRenameRules: vi.fn(), applyRenameRules: vi.fn(),
   fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
+  fetchFolderActivity: vi.fn(), refetchTheme: vi.fn(), searchThemes: vi.fn(), fetchThemeHistory: vi.fn(),
 }));
 
 beforeEach(() => { vi.resetAllMocks(); });
@@ -248,5 +250,43 @@ describe('folder options', () => {
     act(() => { result.current.mutate('/mnt/To6'); });
     await waitFor(() => expect(result.current.data).toEqual(plan));
     expect(api.previewOrganizeFolder).toHaveBeenCalledWith('/mnt/To6');
+  });
+});
+
+describe('folder activity', () => {
+  const idle = { current: null, queued: [], recent: [] };
+
+  it('loads the worker state', async () => {
+    vi.mocked(api.fetchFolderActivity).mockResolvedValue(idle);
+    const { result } = renderHookWithClient(() => useFolderActivity());
+    await waitFor(() => expect(result.current.data).toEqual(idle));
+  });
+
+  it('fetch again / a picked video writes the worker state into the cache and refreshes the history', async () => {
+    const queued = { ...idle, queued: [{ id: 1, kind: 'theme' as const, target: '/m/A', queued_at: 1 }] };
+    vi.mocked(api.refetchTheme).mockResolvedValue({ ...queued, started: true, path: '/m/A' });
+    const { result, client } = renderHookWithClient(() => useRefetchTheme());
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    act(() => { result.current.mutate({ target: { download_id: 4 }, url: 'https://y/1' }); });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(api.refetchTheme).toHaveBeenCalledWith({ download_id: 4 }, 'https://y/1');
+    expect(client.getQueryData(qk.folderActivity())).toEqual(queued);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'themes'] });
+  });
+
+  it('searches for candidates', async () => {
+    const res = { path: '/m/A', query: 'A theme song', results: [] };
+    vi.mocked(api.searchThemes).mockResolvedValue(res);
+    const { result } = renderHookWithClient(() => useSearchThemes());
+    act(() => { result.current.mutate({ target: { path: '/m/A' }, query: 'q' }); });
+    await waitFor(() => expect(result.current.data).toEqual(res));
+    expect(api.searchThemes).toHaveBeenCalledWith({ path: '/m/A' }, 'q');
+  });
+
+  it('loads the theme history with its filters', async () => {
+    vi.mocked(api.fetchThemeHistory).mockResolvedValue({ items: [], total: 0 });
+    const { result } = renderHookWithClient(() => useThemeHistory(50, 'failed', 'dune', false));
+    await waitFor(() => expect(result.current.data).toEqual({ items: [], total: 0 }));
+    expect(api.fetchThemeHistory).toHaveBeenCalledWith({ limit: 50, status: 'failed', search: 'dune' });
   });
 });

@@ -1676,3 +1676,87 @@ export function saveFolderOptions(path: string, changes: Partial<FolderOptions>)
 export function previewOrganizeFolder(path: string): Promise<OrganizePlan> {
   return foldersRequest('/organize', { method: 'POST', body: JSON.stringify({ path, dry_run: true }) });
 }
+
+export interface FolderJob {
+  id: number;
+  kind: 'theme' | 'organize';
+  target: string;
+  name?: string;
+  force?: boolean;
+  /** a picked video, when the theme was chosen by hand */
+  url?: string | null;
+  queued_at: number;
+  started_at?: number;
+  finished_at?: number;
+  /** theme: done | exists | not_found | failed | recent_failure | no_title; organize: done; either: error */
+  status?: string;
+  query?: string | null;
+  video?: { title: string | null; url: string | null; id?: string | null; duration: number | null; channel: string | null } | null;
+  /** fetching again: how many earlier picks were ruled out */
+  skipped_videos?: number;
+  error?: string;
+  replaced?: boolean;
+  retry_at?: number;
+  moved?: number;
+  skipped?: number;
+  themes?: number;
+}
+
+export interface FolderActivity {
+  current: FolderJob | null;
+  queued: FolderJob[];
+  recent: FolderJob[];
+}
+
+export function fetchFolderActivity(): Promise<FolderActivity> {
+  return foldersRequest('/activity');
+}
+
+/** A movie folder, by its path or by the download it belongs to. */
+export type ThemeTarget = { path: string } | { download_id: number };
+
+/** Fetch a theme again (the next search result, skipping earlier picks), or
+ *  - with `url` - take that video. */
+export function refetchTheme(target: ThemeTarget, url?: string): Promise<FolderActivity & { started: boolean; path: string }> {
+  return foldersRequest('/theme', { method: 'POST', body: JSON.stringify({ ...target, ...(url ? { url } : {}) }) });
+}
+
+export interface ThemeCandidate {
+  id: string | null;
+  title: string | null;
+  url: string;
+  duration: number | null;
+  channel: string | null;
+}
+
+export function searchThemes(target: ThemeTarget, query?: string):
+  Promise<{ path: string; query: string; results: ThemeCandidate[] }> {
+  return foldersRequest('/theme/search', { method: 'POST', body: JSON.stringify({ ...target, ...(query ? { query } : {}) }) });
+}
+
+/** One row of the theme_downloads table: a theme fetched (or tried). */
+export interface ThemeRecord {
+  id: number;
+  download_id: number | null;
+  download: { id: number; file: string; status: string; downloaded_from: string; deleted: boolean } | null;
+  movie_dir: string;
+  query: string | null;
+  status: 'running' | 'done' | 'not_found' | 'failed' | 'no_title' | 'error' | string;
+  forced: boolean;
+  replaced: boolean;
+  video: { id: string | null; title: string | null; url: string | null; channel: string | null; duration: number | null } | null;
+  size: number | null;
+  error: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export type ThemeHistoryFilter = '' | 'done' | 'failed' | 'running';
+
+export function fetchThemeHistory(params: { limit: number; status?: ThemeHistoryFilter; search?: string }):
+  Promise<{ items: ThemeRecord[]; total: number }> {
+  const q = new URLSearchParams({ limit: String(params.limit) });
+  if (params.status) q.set('status', params.status);
+  if (params.search) q.set('search', params.search);
+  return foldersRequest(`/themes?${q}`);
+}

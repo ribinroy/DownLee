@@ -151,11 +151,15 @@ class _RecordingWorker:
     def __init__(self):
         self.jobs = []
 
-    def submit(self, key, fn, *args):
+    def submit(self, key, fn, *args, **info):
         if any(k == key for k, _f, _a in self.jobs):
             return False
         self.jobs.append((key, fn, args))
         return True
+
+    def snapshot(self):
+        return {'current': None, 'recent': [],
+                'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
 
     def keys(self):
         return [k for k, _f, _a in self.jobs]

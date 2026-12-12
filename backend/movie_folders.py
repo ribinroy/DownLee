@@ -225,55 +225,146 @@ def _run(cmd, timeout):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
 
-def fetch_theme(movie_dir, name: str = None) -> str:
+# yt-dlp prints this once the mp3 is in place, so the activity view can say
+# which video was taken. Tab-separated: none of the fields can hold a tab.
+_PICKED = 'DOWNLEE_THEME\t%(title)s\t%(webpage_url)s\t%(duration)s\t%(channel)s\t%(id)s'
+
+
+def _picked(stdout: str):
+    for line in (stdout or '').splitlines():
+        if line.startswith('DOWNLEE_THEME\t'):
+            parts = (line.split('\t') + [''] * 6)[1:6]
+            title, url, duration, channel, video_id = parts
+            try:
+                seconds = int(float(duration))
+            except ValueError:
+                seconds = None
+            return {'title': title or None, 'url': url or None, 'id': video_id or None,
+                    'duration': seconds, 'channel': None if channel in ('', 'NA') else channel}
+    return None
+
+
+def _tail(text: str, lines: int = 6) -> str:
+    """The last lines of yt-dlp's output - why it found nothing."""
+    kept = [line for line in (text or '').splitlines() if line.strip()]
+    return '\n'.join(kept[-lines:])
+
+
+def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict = None,
+                skip_ids=None, url: str = None) -> str:
     """Download the theme of the movie in `movie_dir` as `theme.mp3`.
 
     -> 'exists' | 'done' | 'not_found' | 'failed' | 'recent_failure' | 'no_title'.
     The first YouTube result of the right length wins. Fetched into a hidden
     temp folder and moved into place at the end, so a half-converted file is
-    never left under the name a media server picks up."""
+    never left under the name a media server picks up - and with `force` the
+    theme already there is only replaced once a new one is in hand.
+
+    `detail`, when given, is filled with what happened - the query, the
+    video taken, yt-dlp's last words on a failure - for the activity view.
+    `skip_ids` are YouTube ids not to take (the ones taken before, when
+    fetching again), so a wrong song is followed by the next result.
+    `url` is a video the user picked: taken as it is, no search, no length
+    filter (implies `force`)."""
+    detail = {} if detail is None else detail
+    force = force or bool(url)
     movie_dir = Path(movie_dir)
     target = movie_dir / THEME_NAME
-    if target.exists():
+    if target.exists() and not force:
         return 'exists'
     key = str(movie_dir)
     with _failed_lock:
-        failed_at = _failed.get(key)
+        failed_at = None if force else _failed.get(key)
     if failed_at and time.time() - failed_at < THEME_RETRY_SECONDS:
+        detail['retry_at'] = failed_at + THEME_RETRY_SECONDS
         return 'recent_failure'
-    query = theme_query(name or movie_dir.name)
+    query = url or theme_query(name or movie_dir.name)
+    detail['query'] = query
     if not query:
         return 'no_title'
+
+    skip = [vid for vid in (skip_ids or []) if vid and re.fullmatch(r'[\w-]+', vid)]
+    match = f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}'
+    match += ''.join(f" & id != '{vid}'" for vid in skip)
+    if skip:
+        detail['skipped_videos'] = len(skip)
 
     movie_dir.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix='.theme-', dir=movie_dir))
     try:
+        source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', match]
         cmd = [
-            _ytdlp_path(), f'ytsearch5:{query}',
-            '--match-filter', f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}',
+            _ytdlp_path(), *source,
             '--max-downloads', '1', '--no-playlist', '--no-mtime',
             '-x', '--audio-format', 'mp3', '--audio-quality', '0',
             '--js-runtimes', 'node', '--socket-timeout', '30',
+            '--print', f'after_move:{_PICKED}',
             '-o', str(tmp / 'theme.%(ext)s'),
         ]
         try:
             result = _run(cmd, THEME_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             logger.warning(f"[theme] yt-dlp could not run for {movie_dir}: {e}")
+            detail['error'] = str(e)
             result = None
+        if result is not None:
+            detail['video'] = _picked(result.stdout)
         got = tmp / THEME_NAME
         if got.exists() and got.stat().st_size > 0:
+            detail['replaced'] = target.exists()
             os.replace(got, target)
+            detail['size'] = target.stat().st_size
+            with _failed_lock:
+                _failed.pop(key, None)
             logger.info(f"[theme] {query!r} -> {target}")
             return 'done'
         with _failed_lock:
             _failed[key] = time.time()
         if result is not None:
             logger.info(f"[theme] nothing usable for {query!r} (exit {result.returncode})")
+            detail['error'] = (_tail(result.stderr) or _tail(result.stdout)
+                               or ('That video could not be fetched' if url else 'No video of the right length'))
             return 'not_found'
         return 'failed'
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+SEARCH_RESULTS = 8
+
+
+def search_themes(query: str, limit: int = SEARCH_RESULTS) -> list:
+    """YouTube results for a theme search, for picking one by hand:
+    [{id, title, url, duration, channel}]. Flat (no per-video page loads),
+    so it answers in a few seconds. Raises ValueError with yt-dlp's reason."""
+    query = (query or '').strip()
+    if not query:
+        raise ValueError('Nothing to search for')
+    cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}',
+           '--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30']
+    try:
+        result = _run(cmd, 90)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ValueError(f'yt-dlp could not run: {e}')
+    out = []
+    for line in (result.stdout or '').splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        vid = item.get('id')
+        url = item.get('webpage_url') or item.get('url') or (f'https://www.youtube.com/watch?v={vid}' if vid else None)
+        if not url:
+            continue
+        try:
+            duration = int(float(item['duration'])) if item.get('duration') is not None else None
+        except (TypeError, ValueError):
+            duration = None
+        out.append({'id': vid, 'title': item.get('title'), 'url': url, 'duration': duration,
+                    'channel': item.get('channel') or item.get('uploader')})
+    if not out and result.returncode:
+        raise ValueError(_tail(result.stderr) or 'Search failed')
+    return out
 
 
 def _holds_video(folder: Path, depth: int = 2) -> bool:
@@ -443,22 +534,38 @@ def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
 # Background worker
 # --------------------------------------------------------------------------
 
+# Finished jobs the activity view lists, newest first.
+RECENT_JOBS = 50
+
+
 class _Worker:
     """One thread, one job at a time: yt-dlp searches and file moves are
     cheap to serialise and expensive to run twenty at once. Duplicate jobs
-    already waiting are dropped."""
+    already waiting are dropped.
+
+    It also keeps what the activity view shows - the job running, the ones
+    waiting and the last RECENT_JOBS outcomes. In memory: a restart drops
+    the history along with the queue it described. Download events (the
+    "a download started" bookkeeping that queues the real work) are run but
+    not listed."""
 
     def __init__(self):
         self._q = queue.Queue()
-        self._pending = set()
+        self._pending = {}             # key -> entry, in submission order
         self._lock = threading.Lock()
         self._thread = None
+        self._current = None
+        self._recent = []
+        self._seq = 0
 
-    def submit(self, key, fn, *args):
+    def submit(self, key, fn, *args, **info):
         with self._lock:
             if key in self._pending:
                 return False
-            self._pending.add(key)
+            self._seq += 1
+            entry = {'id': self._seq, 'kind': key[0], 'target': key[1] if len(key) > 1 else None,
+                     'queued_at': time.time(), **info}
+            self._pending[key] = entry
             if not self._thread or not self._thread.is_alive():
                 self._thread = threading.Thread(target=self._loop, name='movie-folders', daemon=True)
                 self._thread.start()
@@ -469,24 +576,146 @@ class _Worker:
         while True:
             key, fn, args = self._q.get()
             with self._lock:
-                self._pending.discard(key)
+                entry = self._pending.pop(key, None) or {'kind': key[0]}
+                entry['started_at'] = time.time()
+                self._current = entry
             try:
-                fn(*args)
+                outcome = fn(*args)
+                status, extra = _describe(outcome)
             except Exception as e:  # noqa: BLE001 - one bad job must not kill the worker
                 logger.error(f"[movie-folders] {key}: {e}")
+                status, extra = 'error', {'error': str(e)}
+            with self._lock:
+                self._current = None
+                if entry['kind'] != 'event':
+                    entry.update(extra, status=status, finished_at=time.time())
+                    self._recent.insert(0, entry)
+                    del self._recent[RECENT_JOBS:]
+
+    def snapshot(self):
+        with self._lock:
+            listed = [e for e in self._pending.values() if e['kind'] != 'event']
+            current = self._current if self._current and self._current['kind'] != 'event' else None
+            return {'current': dict(current) if current else None,
+                    'queued': [dict(e) for e in listed],
+                    'recent': [dict(e) for e in self._recent]}
+
+
+def _describe(outcome):
+    """A job's return value -> (status, fields for the activity entry)."""
+    if isinstance(outcome, dict) and 'status' in outcome:
+        return outcome['status'], {k: v for k, v in outcome.items() if k != 'status'}
+    if isinstance(outcome, dict) and 'moved' in outcome:        # organize_folder's report
+        return 'done', {'moved': len(outcome['moved']), 'skipped': len(outcome['skipped']),
+                        'themes': len(outcome['themes'])}
+    return 'done', {}
 
 
 _worker = _Worker()
 
 
-def request_theme(movie_dir, name=None):
-    if (Path(movie_dir) / THEME_NAME).exists():
+def download_for_dir(movie_dir):
+    """The id of the download a movie folder belongs to, or None: one written
+    into it as its own folder, or a folder pull that is it."""
+    from backend.database import get_db
+    movie_dir = Path(normalize(movie_dir))
+    for d in get_db().find_download_for_dir(movie_dir):
+        own = d.get('subfolder') or d.get('file')
+        try:
+            if own and destination_base(d) / own == movie_dir:
+                return d['id']
+        except Exception:  # noqa: BLE001 - a stale mapping must not stop a fetch
+            continue
+    return None
+
+
+def _emit_theme(download_id, row):
+    """Tell the downloads list a movie's theme changed (badge, live)."""
+    if not download_id or not row:
+        return
+    try:
+        from backend.database import get_db
+        from backend.web_app import get_socketio
+        socketio = get_socketio()
+        download = get_db().get_download_by_id(download_id)
+        if socketio and download:
+            socketio.emit('download:theme', {'message_id': download['message_id'], 'theme': row})
+    except Exception as e:  # noqa: BLE001 - a badge is not worth failing a fetch
+        logger.debug(f"[theme] could not emit: {e}")
+
+
+def _theme_job(movie_dir, name=None, force=False, download_id=None, url=None):
+    """Fetch one theme and log it in `theme_downloads` - the row is written
+    as `running` first, so the activity view lists it while yt-dlp works.
+    A fetch with nothing to do (a theme already there, a recent miss) is
+    reported but not logged: the table is what got fetched when."""
+    from backend.database import get_db
+    from datetime import datetime
+    db = get_db()
+    movie_dir = str(movie_dir)
+    force = force or bool(url)
+    if not force and (Path(movie_dir) / THEME_NAME).exists():
+        return {'status': 'exists'}
+    with _failed_lock:
+        failed_at = None if force else _failed.get(movie_dir)
+    if failed_at and time.time() - failed_at < THEME_RETRY_SECONDS:
+        return {'status': 'recent_failure', 'retry_at': failed_at + THEME_RETRY_SECONDS}
+
+    if download_id is None:
+        download_id = download_for_dir(movie_dir)
+    row = db.add_theme_download(movie_dir, download_id=download_id, status='running', forced=bool(force),
+                                query=url or theme_query(name or Path(movie_dir).name))
+    _emit_theme(download_id, row)
+    detail = {}
+    try:
+        status = fetch_theme(movie_dir, name, force=force, detail=detail, url=url,
+                             skip_ids=db.get_theme_video_ids(movie_dir) if force and not url else None)
+    except Exception as e:  # noqa: BLE001 - the row must not stay "running"
+        _emit_theme(download_id, db.update_theme_download(
+            row['id'], status='error', error=str(e), finished_at=datetime.utcnow()))
+        raise
+    video = detail.get('video') or {}
+    row = db.update_theme_download(
+        row['id'], status=status, query=detail.get('query'), replaced=bool(detail.get('replaced')),
+        video_id=video.get('id'), video_title=(video.get('title') or None) and video['title'][:500],
+        video_url=video.get('url'), video_channel=video.get('channel'), duration=video.get('duration'),
+        size=detail.get('size'), error=detail.get('error'), finished_at=datetime.utcnow())
+    _emit_theme(download_id, row)
+    return {'status': status, 'theme_id': row['id'], 'download_id': download_id, **detail}
+
+
+def request_theme(movie_dir, name=None, force=False, download_id=None, url=None):
+    """Queue a theme fetch. With `force` an existing theme is replaced and a
+    recent "nothing found" is ignored - the "fetch again" button; with `url`
+    that exact video is taken - the picker."""
+    if not force and not url and (Path(movie_dir) / THEME_NAME).exists():
         return False
-    return _worker.submit(('theme', str(movie_dir)), fetch_theme, str(movie_dir), name)
+    args = (str(movie_dir), name, force, download_id) + ((url,) if url else ())
+    return _worker.submit(('theme', str(movie_dir)), _theme_job, *args,
+                          name=name or Path(movie_dir).name, force=bool(force or url), url=url)
+
+
+def theme_target(download: dict):
+    """(movie folder, name) a download's theme belongs in, or (None, None) -
+    for the downloads list's "pick a theme"."""
+    if not download:
+        return None, None
+    movie_dir = movie_dir_for(download, 'done')
+    if movie_dir is None:
+        return None, None
+    return movie_dir, download.get('file') if download.get('subfolder') else movie_dir.name
 
 
 def request_organize(folder):
     return _worker.submit(('organize', normalize(folder)), organize_folder, normalize(folder))
+
+
+def activity() -> dict:
+    """What the worker is doing: {current, queued, recent}, each entry
+    {id, kind: theme|organize, target, queued_at, started_at?, finished_at?,
+    status?, ...}. A theme entry adds query, video {title, url, duration,
+    channel}, error, replaced; an organize entry moved/skipped/themes counts."""
+    return _worker.snapshot()
 
 
 def handle_event(download: dict, phase: str):
@@ -502,7 +731,7 @@ def handle_event(download: dict, phase: str):
         movie_dir = movie_dir_for(download, phase)
         if movie_dir is not None:
             name = download.get('file') if download.get('subfolder') else movie_dir.name
-            request_theme(movie_dir, name)
+            request_theme(movie_dir, name, download_id=download.get('id'))
     if opts['include_existing']:
         request_organize(base)
 

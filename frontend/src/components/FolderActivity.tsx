@@ -1,0 +1,271 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Clock, Download as DownloadIcon, ExternalLink, FolderOpen, Loader2, Search, Shuffle, SkipForward } from 'lucide-react';
+import type { FolderJob, ThemeHistoryFilter, ThemeRecord } from '../api';
+import { useFolderActivity, useRefetchTheme, useThemeHistory } from '../hooks/useSettings';
+import { useErrorToast, notify } from '../lib/notify';
+import { formatBytes } from '../utils/format';
+import { ago, baseName, clockTime, describeJob, describeTheme, downloadLink, type JobTone } from '../utils/folderOptions';
+import { ThemePickerModal } from './ThemePickerModal';
+
+const TONE: Record<JobTone, string> = {
+  ok: 'text-emerald-400',
+  muted: 'text-slate-400',
+  warn: 'text-amber-400',
+  error: 'text-red-400',
+  running: 'text-cyan-400',
+};
+
+const FILTERS: { id: ThemeHistoryFilter; label: string }[] = [
+  { id: '', label: 'All' },
+  { id: 'done', label: 'Saved' },
+  { id: 'failed', label: 'Not found' },
+  { id: 'running', label: 'Running' },
+];
+
+const PAGE = 50;
+
+/** Ticks once a second while something runs, so "0:42" counts up. */
+function useNow(active: boolean) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return now;
+}
+
+const isoSeconds = (iso: string | null) => (iso ? Date.parse(iso) / 1000 : undefined);
+
+/**
+ * Settings → Folders → Activity. On top, the worker right now - the fetch or
+ * folder organising running and what waits behind it (in memory). Below,
+ * every theme fetched, from the `theme_downloads` table: when, which folder,
+ * the YouTube video taken, how it went, and the download it belongs to.
+ * Any row can be given a different song (picker) or the next search result.
+ */
+export function FolderActivity() {
+  const activity = useFolderActivity();
+  const [filter, setFilter] = useState<ThemeHistoryFilter>('');
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebounced(search.trim()), 300);
+    return () => window.clearTimeout(t);
+  }, [search]);
+  const live = !!(activity.data?.current || activity.data?.queued.length);
+  const history = useThemeHistory(limit, filter, debounced, live);
+  const again = useRefetchTheme();
+  const [picking, setPicking] = useState<ThemeRecord | null>(null);
+  useErrorToast(activity.error, 'Could not load the activity');
+  useErrorToast(history.error, 'Could not load the theme history');
+  useErrorToast(again.error, 'Could not fetch the theme again');
+  const now = useNow(!!activity.data?.current);
+
+  const data = activity.data;
+  const organised = (data?.recent ?? []).filter(j => j.kind === 'organize');
+  const items = history.data?.items ?? [];
+  const total = history.data?.total ?? 0;
+
+  const next = (record: ThemeRecord) => again.mutate({ target: { path: record.movie_dir } }, {
+    onSuccess: res => notify({
+      type: 'info', title: res.started ? 'Fetching the next result' : 'Already queued', message: baseName(record.movie_dir),
+    }),
+  });
+
+  return (
+    <>
+      {/* Now */}
+      <div className="bg-slate-700/30 rounded-lg p-4 mb-4">
+        <h3 className="text-white font-medium text-sm mb-2">Now</h3>
+        {data?.current ? (
+          <div className="rounded-lg bg-cyan-500/10 border border-cyan-500/30 px-3 py-2 mb-2">
+            <div className="flex items-center gap-2 text-sm text-cyan-200 min-w-0">
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span className="truncate">{jobTitle(data.current)}</span>
+              <span className="ml-auto text-xs text-cyan-300/80 shrink-0">
+                {clockTime(now / 1000 - (data.current.started_at ?? now / 1000))}
+              </span>
+            </div>
+            <div className="text-xs text-slate-400 mt-0.5 truncate">{data.current.url || data.current.target}</div>
+          </div>
+        ) : (
+          <p className="text-xs text-slate-500">Nothing running.</p>
+        )}
+        {!!data?.queued.length && (
+          <div className="mt-2">
+            <div className="text-xs text-slate-500 mb-1">Waiting ({data.queued.length})</div>
+            <ul className="space-y-0.5">
+              {data.queued.map(job => (
+                <li key={job.id ?? job.target} className="flex items-center gap-2 text-xs text-slate-300 min-w-0">
+                  <Clock className="w-3 h-3 text-slate-500 shrink-0" />
+                  <span className="truncate">{jobTitle(job)}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {!!organised.length && (
+          <div className="mt-3">
+            <div className="text-xs text-slate-500 mb-1">Folders organised (since the server started)</div>
+            <ul className="space-y-0.5">
+              {organised.map(job => {
+                const { label, tone } = describeJob(job);
+                return (
+                  <li key={job.id} className="flex items-center gap-2 text-xs min-w-0">
+                    <FolderOpen className="w-3 h-3 text-slate-500 shrink-0" />
+                    <span className="text-slate-300 truncate" title={job.target}>{job.target}</span>
+                    <span className={`shrink-0 ${TONE[tone]}`}>{label}</span>
+                    <span className="text-slate-600 shrink-0 ml-auto">{ago(job.finished_at)}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        )}
+      </div>
+
+      {/* History */}
+      <div className="bg-slate-700/30 rounded-lg p-4">
+        <div className="flex flex-wrap items-center gap-2 mb-3">
+          <h3 className="text-white font-medium text-sm mr-auto">
+            Theme songs {history.data && <span className="text-slate-500 font-normal">({total})</span>}
+          </h3>
+          <div className="flex gap-1">
+            {FILTERS.map(f => (
+              <button key={f.id} onClick={() => { setFilter(f.id); setLimit(PAGE); }}
+                      className={`px-2 py-1 rounded-md text-xs ${filter === f.id ? 'bg-cyan-600 text-white' : 'bg-slate-700 text-slate-300 hover:bg-slate-600'}`}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+          <div className="relative w-full sm:w-48">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+            <input value={search} onChange={e => { setSearch(e.target.value); setLimit(PAGE); }} placeholder="Search"
+                   aria-label="Search theme history"
+                   className="w-full bg-slate-900/60 border border-slate-700 rounded-md pl-7 pr-2 py-1 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" />
+          </div>
+        </div>
+
+        {history.isLoading && <div className="flex items-center gap-2 text-sm text-slate-400"><Loader2 className="w-4 h-4 animate-spin" /> Loading…</div>}
+        {history.isSuccess && !items.length && (
+          <p className="text-xs text-slate-500">{debounced || filter ? 'Nothing matches.' : 'No theme fetched yet.'}</p>
+        )}
+
+        {!!items.length && (
+          <div className="overflow-x-auto -mx-4 px-4">
+            <table className="w-full text-xs">
+              <thead className="text-slate-500 text-left">
+                <tr className="border-b border-slate-700/60">
+                  <th className="font-normal py-1.5 pr-3 whitespace-nowrap">When</th>
+                  <th className="font-normal py-1.5 pr-3">Movie</th>
+                  <th className="font-normal py-1.5 pr-3">Song</th>
+                  <th className="font-normal py-1.5 pr-3">Result</th>
+                  <th className="font-normal py-1.5 pr-3">Download</th>
+                  <th className="py-1.5"><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-700/40">
+                {items.map(r => (
+                  <HistoryRow key={r.id} record={r} busy={again.isPending}
+                              onPick={() => setPicking(r)} onNext={() => next(r)} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {items.length < total && (
+          <button onClick={() => setLimit(l => l + PAGE)} disabled={history.isFetching}
+                  className="mt-3 text-xs text-cyan-400 hover:text-cyan-300 disabled:opacity-50">
+            {history.isFetching ? 'Loading…' : `Show more (${total - items.length} older)`}
+          </button>
+        )}
+      </div>
+
+      {picking && (
+        <ThemePickerModal
+          target={picking.download_id ? { download_id: picking.download_id } : { path: picking.movie_dir }}
+          title={baseName(picking.movie_dir)}
+          current={picking.status === 'done' ? picking : null}
+          onClose={() => setPicking(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function jobTitle(job: FolderJob) {
+  if (job.kind === 'organize') return `Organising ${job.target}`;
+  if (job.url) return `Chosen theme for ${baseName(job.target)}`;
+  return `${job.force ? 'Fetching again' : 'Theme for'} ${baseName(job.target)}`;
+}
+
+function HistoryRow({ record: r, busy, onPick, onNext }: {
+  record: ThemeRecord; busy: boolean; onPick: () => void; onNext: () => void;
+}) {
+  const { label, tone } = describeTheme(r);
+  const when = r.finished_at || r.started_at;
+  const started = isoSeconds(r.started_at);
+  const finished = isoSeconds(r.finished_at);
+  return (
+    <tr className="align-top">
+      <td className="py-2 pr-3 whitespace-nowrap text-slate-400" title={when ? new Date(when).toLocaleString() : ''}>
+        {ago(isoSeconds(when))}
+        {started && finished && <div className="text-[11px] text-slate-600">took {clockTime(finished - started)}</div>}
+      </td>
+      <td className="py-2 pr-3 max-w-[14rem]">
+        <div className="text-slate-200 truncate" title={r.movie_dir}>{baseName(r.movie_dir)}</div>
+        <Link to={`/files?path=${encodeURIComponent(r.movie_dir)}`} className="text-[11px] text-slate-500 hover:text-cyan-400">
+          Open folder
+        </Link>
+      </td>
+      <td className="py-2 pr-3 max-w-[18rem]">
+        {r.video?.url ? (
+          <a href={r.video.url} target="_blank" rel="noreferrer"
+             className="text-cyan-400 hover:text-cyan-300 inline-flex items-center gap-1 max-w-full" title={r.video.title ?? r.video.url}>
+            <span className="truncate">{r.video.title || r.video.url}</span>
+            <ExternalLink className="w-3 h-3 shrink-0" />
+          </a>
+        ) : <span className="text-slate-600">-</span>}
+        <div className="text-[11px] text-slate-500 truncate">
+          {[r.video?.channel, clockTime(r.video?.duration), r.size ? formatBytes(r.size) : null].filter(Boolean).join(' · ')}
+        </div>
+        {r.query && !r.video?.url && <div className="text-[11px] text-slate-500 truncate">“{r.query}”</div>}
+      </td>
+      <td className="py-2 pr-3">
+        <span className={`whitespace-nowrap ${TONE[tone]}`}>{label}</span>
+        {r.forced && r.status !== 'running' && <div className="text-[11px] text-slate-500">by hand</div>}
+        {r.error && r.status !== 'done' && (
+          <details className="text-[11px] text-slate-500 max-w-[16rem]">
+            <summary className="cursor-pointer hover:text-slate-300">why</summary>
+            <pre className="whitespace-pre-wrap break-words max-h-32 overflow-y-auto">{r.error}</pre>
+          </details>
+        )}
+      </td>
+      <td className="py-2 pr-3 max-w-[12rem]">
+        {r.download ? (
+          <Link to={downloadLink(r.download.file)} title={r.download.file}
+                className={`inline-flex items-center gap-1 max-w-full ${r.download.deleted ? 'text-slate-500 line-through' : 'text-cyan-400 hover:text-cyan-300'}`}>
+            <DownloadIcon className="w-3 h-3 shrink-0" />
+            <span className="truncate">#{r.download.id} {r.download.file}</span>
+          </Link>
+        ) : <span className="text-slate-600">-</span>}
+      </td>
+      <td className="py-2 whitespace-nowrap text-right">
+        <button onClick={onPick} title="Pick a different song"
+                aria-label={`Pick a different theme for ${baseName(r.movie_dir)}`}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-600">
+          <Shuffle className="w-3.5 h-3.5" />
+        </button>
+        <button onClick={onNext} disabled={busy || r.status === 'running'} title="Take the next search result"
+                aria-label={`Fetch the next theme for ${baseName(r.movie_dir)}`}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-600 disabled:opacity-40">
+          <SkipForward className="w-3.5 h-3.5" />
+        </button>
+      </td>
+    </tr>
+  );
+}
+

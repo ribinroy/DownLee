@@ -98,6 +98,22 @@ describe('useRealtime', () => {
     expect(rows(ALL).find(d => d.message_id === 'a')!.file_count).toBe(4);
   });
 
+  it('a theme lands on its row; a miss never takes a saved theme off', () => {
+    const { handlers, rows } = mount();
+    const theme = (status: string, id: number) => ({
+      id, download_id: 1, download: null, movie_dir: '/m/A', query: 'q', status, forced: false, replaced: false,
+      video: null, size: null, error: null, started_at: null, finished_at: null });
+    act(() => handlers.onTheme!({ message_id: 'a', theme: theme('running', 1) }));
+    expect(rows(ALL).find(d => d.message_id === 'a')!.theme!.status).toBe('running');
+    act(() => handlers.onTheme!({ message_id: 'a', theme: theme('done', 1) }));
+    act(() => handlers.onTheme!({ message_id: 'a', theme: theme('not_found', 2) }));
+    expect(rows(ALL).find(d => d.message_id === 'a')!.theme!.id).toBe(1);
+    act(() => handlers.onTheme!({ message_id: 'a', theme: theme('running', 3) }));
+    expect(rows(ALL).find(d => d.message_id === 'a')!.theme!.id).toBe(3);
+    act(() => handlers.onTheme!({ message_id: 'b', theme: theme('not_found', 4) }));
+    expect(rows(ALL).find(d => d.message_id === 'b')!.theme!.status).toBe('not_found');
+  });
+
   it('stats replace the stats cache; queue:changed only refetches the queue', () => {
     const { handlers, invalidate, client } = mount();
     const stats = makeStats({ total_speed: 77 });

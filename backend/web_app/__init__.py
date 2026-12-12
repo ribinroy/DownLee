@@ -238,6 +238,11 @@ class WebApp(
         # Apply pagination
         paginated_list = filtered_list[offset:offset + limit]
         has_more = (offset + limit) < total_count
+        # The theme song each movie on the page got (movie folders), for the
+        # list's badge - only for the page, not the whole library
+        themes = db.get_latest_themes([d.get('id') for d in paginated_list])
+        for d in paginated_list:
+            d['theme'] = themes.get(d.get('id'))
 
         return {
             "downloads": paginated_list,

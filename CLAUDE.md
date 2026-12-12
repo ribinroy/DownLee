@@ -131,6 +131,9 @@ Main Thread
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- FolderSettings.tsx      # Settings → Folders: movie folders / theme song / existing files per destination
+|        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
+|        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
+|        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
@@ -187,6 +190,12 @@ Main Thread
 - `user_agent`, `ip`, `created_at`, `last_used_at`
 
 Note: legacy `labels`/`source_labels` tables and `downloads.label_id` may still exist in older DBs but are unused (the labels feature was reverted; see `_migrate_labels_to_specs()`).
+
+**`theme_downloads`** - One row per theme-song fetch (movie folders; see *Movie folders & theme songs*)
+- `id` (PK), `download_id` (the download it belongs to; NULL when none is known), `movie_dir`, `query` (the search, or the picked URL)
+- `status` (`running` | `done` | `not_found` | `failed` | `no_title` | `error`), `forced` (fetch again / picked by hand), `replaced`
+- `video_id`, `video_title`, `video_url`, `video_channel`, `duration` (s), `size` (bytes of theme.mp3), `error` (yt-dlp's last lines)
+- `started_at`, `finished_at`; a log - never soft-deleted
 
 **`speed_tests`** - One row per speed-test run (see *Network speed tests*)
 - `id` (PK), `kind` ('browser' = a device ↔ this box, 'internet' = this box → the internet), `at`
@@ -497,6 +506,7 @@ so every device sees one shared history.
 - `download:status` - Status change (downloading -> done/failed/stopped)
   - `{message_id, status, error?}`
 - `download:deleted` - Soft delete notification
+- `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
 - `stats` - Updated aggregate stats
 - `queue:changed` - Limits, order or the waiting line changed (no payload; the page refetches `/api/queue`)
 
@@ -1194,13 +1204,47 @@ is the transport.
   is switched on (the UI first shows a dry run - `POST
   /api/settings/folders/organize` - in a confirm dialog) and then on every
   start/done event of a download into the folder.
+- **Every theme fetch is a row in `theme_downloads`** (see the schema),
+  written `running` before yt-dlp starts and updated with the outcome, linked
+  to the download it belongs to - the one passed by the download event, else
+  `download_for_dir()` (a download written into that folder, or a folder pull
+  that is it). A fetch with nothing to do (theme already there, a miss in the
+  last 6 h) is reported but not logged: the table is what got fetched when.
+  Each change emits **`download:theme`** `{message_id, theme}`, which
+  `useRealtime` patches onto the row (a miss never replaces a saved theme on
+  the row), and `GET /api/downloads` carries each page row's `theme`
+  (`get_latest_themes()`: the latest *done* row wins over a later miss).
+- **Settings → Folders has two views** (`?view=activity` in the URL):
+  *Folders* (the switches) and *Activity* (`components/FolderActivity.tsx`):
+  **Now** - the worker's running job (elapsed), the line behind it and the
+  folders organised since start (in memory, `GET .../activity`) - and the
+  **theme history** from the table (`GET .../themes?limit&status=done|failed|running&search`):
+  when, the movie folder (+ open in the explorer), the song (YouTube link,
+  channel, length, size), the result (+ yt-dlp's last lines on a miss, "by
+  hand" for a forced/picked one) and **the download it belongs to**, linked
+  as `/?q=<file>` - `DownloadsPage` applies a `?q=` as its search and drops it.
+- **Changing a theme.** Per history row and from the downloads list's **♪
+  badge** (`components/ThemeBadge.tsx`, `themeBadge()`: green saved /
+  spinning / amber not found / muted "no theme yet" on a finished movie in
+  its own folder): `ThemePickerModal` searches YouTube on open with the
+  automatic query (`POST .../theme/search` `{path|download_id, query?}` ->
+  `search_themes()`, a flat `--dump-json` search, ~3 s), lets the query be
+  edited, takes a picked result or any pasted link (`POST .../theme`
+  `{path|download_id, url}` - fetched as it is, no search or length filter),
+  or "next result": the same route without `url` fetches again **skipping
+  every video already taken for that folder** (`get_theme_video_ids()`, from
+  the table, so it survives restarts; `& id != '...'` in the match filter,
+  `ytsearch` widened by as many). The current `theme.mp3` is only replaced
+  once the new one is in hand.
 - Routes: `GET /api/settings/folders?include_hidden=` (destinations from
   mappings, watched folders and torrent `local_dir`s with what points at
   each - secured names only when unlocked - plus any folder with options
   that nothing points at any more), `PUT /api/settings/folders` `{path,
   movie_folders?, theme_song?, include_existing?}` -> `{path, options,
   organizing}`, `POST /api/settings/folders/organize` `{path, dry_run=true}`
-  -> `{moved, skipped, themes}` or `{queued}`.
+  -> `{moved, skipped, themes}` or `{queued}`, `GET .../activity`,
+  `GET .../themes`, `POST .../theme` `{path|download_id, url?}` ->
+  `{started, path, current, queued, recent}`, `POST .../theme/search`.
 - Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
   recorder, so no test starts a thread that outlives its database or a real
   yt-dlp search; `_run` is faked where a theme fetch is exercised.

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Clapperboard, FolderOpen, Loader2, Music } from 'lucide-react';
 import type { DestinationFolder, FolderOptions, OrganizePlan } from '../api';
 import { useFolderOptions, useSaveFolderOptions, usePreviewOrganizeFolder } from '../hooks/useSettings';
@@ -6,6 +7,7 @@ import { useLayoutContext } from './Layout';
 import { useErrorToast, notify } from '../lib/notify';
 import { ConfirmDialog } from './ConfirmDialog';
 import { organizeSummary } from '../utils/folderOptions';
+import { FolderActivity } from './FolderActivity';
 
 /**
  * Settings → Folders: per destination folder, whether a movie gets a folder
@@ -13,6 +15,38 @@ import { organizeSummary } from '../utils/folderOptions';
  * and whether the files already there are organised the same way.
  */
 export function FolderSettings() {
+  // Two views, the choice in the URL (?view=activity) so a reload or a
+  // shared link lands on the same one
+  const [params, setParams] = useSearchParams();
+  const view = params.get('view') === 'activity' ? 'activity' : 'folders';
+  const setView = (v: 'folders' | 'activity') => setParams(p => {
+    const next = new URLSearchParams(p);
+    if (v === 'activity') next.set('view', 'activity'); else next.delete('view');
+    return next;
+  }, { replace: true });
+
+  return (
+    <>
+      <div role="tablist" aria-label="Folders" className="flex gap-1 mb-4 border-b border-slate-700">
+        {(['folders', 'activity'] as const).map(v => (
+          <button
+            key={v}
+            role="tab"
+            aria-selected={view === v}
+            onClick={() => setView(v)}
+            className={`px-3 py-2 text-sm -mb-px border-b-2 transition-colors ${view === v
+              ? 'border-cyan-500 text-white' : 'border-transparent text-slate-400 hover:text-slate-200'}`}
+          >
+            {v === 'folders' ? 'Folders' : 'Activity'}
+          </button>
+        ))}
+      </div>
+      {view === 'folders' ? <FolderOptionsList /> : <FolderActivity />}
+    </>
+  );
+}
+
+function FolderOptionsList() {
   const { showSecured } = useLayoutContext();
   const folders = useFolderOptions(showSecured);
   const save = useSaveFolderOptions();

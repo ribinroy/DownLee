@@ -96,3 +96,83 @@ class FolderOptionsRoutesMixin:
             if data.get('dry_run', True):
                 return jsonify({'dry_run': True, **mf.organize_folder(path, dry_run=True)})
             return jsonify({'dry_run': False, 'queued': bool(mf.request_organize(path))})
+
+        @self.app.route("/api/settings/folders/activity", methods=["GET"])
+        @token_required
+        def folder_options_activity():
+            """The background worker: {current, queued, recent} - the theme
+            fetches and folder organising running, waiting and done."""
+            return jsonify(mf.activity())
+
+        def theme_target(data):
+            """A movie folder from {path} or {download_id} -> (path, name,
+            download_id) or an error response."""
+            if data.get('download_id') is not None:
+                try:
+                    download = get_db().get_download_by_id(int(data['download_id']))
+                except (TypeError, ValueError):
+                    download = None
+                if not download or download.get('deleted_at'):
+                    return None, (jsonify({'error': 'Download not found'}), 404)
+                path, name = mf.theme_target(download)
+                if not path:
+                    return None, (jsonify({'error': "This download isn't a movie in a folder of its own"}), 400)
+                return (str(path), name, download['id']), None
+            path = mf.normalize(data.get('path'))
+            if not path or not os.path.isabs(path):
+                return None, (jsonify({'error': 'An absolute folder path is required'}), 400)
+            if not os.path.isdir(path):
+                return None, (jsonify({'error': 'Folder not found'}), 404)
+            return (path, None, None), None
+
+        @self.app.route("/api/settings/folders/theme", methods=["POST"])
+        @token_required
+        def folder_options_refetch_theme():
+            """Body: {path | download_id, url?}. Without `url`: fetch the
+            theme again - the next search result, skipping every video taken
+            for this folder before. With `url`: take that video. Either way
+            the theme there is replaced once the new one is in hand."""
+            data = request.json or {}
+            target, error = theme_target(data)
+            if error:
+                return error
+            path, name, download_id = target
+            url = (data.get('url') or '').strip() or None
+            if url and not url.lower().startswith(('http://', 'https://')):
+                return jsonify({'error': 'The link must start with http:// or https://'}), 400
+            started = mf.request_theme(path, name, force=True, download_id=download_id, url=url)
+            return jsonify({'started': bool(started), 'path': path, **mf.activity()})
+
+        @self.app.route("/api/settings/folders/theme/search", methods=["POST"])
+        @token_required
+        def folder_options_search_theme():
+            """Body: {path | download_id, query?} -> {path, query, results:
+            [{id, title, url, duration, channel}]} - candidates to pick a
+            theme from. The query defaults to the one the automatic fetch uses."""
+            data = request.json or {}
+            target, error = theme_target(data)
+            if error:
+                return error
+            path, name, _download_id = target
+            query = (data.get('query') or '').strip() or mf.theme_query(name or os.path.basename(path))
+            if not query:
+                return jsonify({'error': 'No title to search for - type one'}), 400
+            try:
+                results = mf.search_themes(query)
+            except ValueError as e:
+                return jsonify({'error': str(e)}), 502
+            return jsonify({'path': path, 'query': query, 'results': results})
+
+        @self.app.route("/api/settings/folders/themes", methods=["GET"])
+        @token_required
+        def folder_options_theme_history():
+            """Every theme fetched, newest first (the theme_downloads table):
+            ?limit=&offset=&status=done|failed|running&search= -> {items, total}."""
+            try:
+                limit = int(request.args.get('limit', 50))
+                offset = int(request.args.get('offset', 0))
+            except ValueError:
+                return jsonify({'error': 'limit and offset must be numbers'}), 400
+            return jsonify(get_db().get_theme_downloads(
+                limit=limit, offset=offset, status=request.args.get('status') or None,
+                search=(request.args.get('search') or '').strip() or None))

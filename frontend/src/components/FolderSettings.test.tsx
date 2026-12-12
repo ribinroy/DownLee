@@ -9,6 +9,7 @@ vi.mock('../api', async (orig) => ({
   fetchFolderOptions: vi.fn(), saveFolderOptions: vi.fn(), previewOrganizeFolder: vi.fn(),
 }));
 vi.mock('./Layout', () => ({ useLayoutContext: () => ({ showSecured: false }) }));
+vi.mock('./FolderActivity', () => ({ FolderActivity: () => <div data-testid="activity" /> }));
 
 const off = { movie_folders: false, theme_song: false, include_existing: false };
 const to6: api.DestinationFolder = { path: '/mnt/To6', sources: ['vps', 'transmission'], exists: true,
@@ -25,8 +26,19 @@ beforeEach(() => {
 });
 
 describe('FolderSettings', () => {
+  it('has a Folders view and an Activity view, kept in the URL', async () => {
+    renderWithClient(<FolderSettings />, { router: true, initialEntries: ['/settings/folders?view=activity'] });
+    expect(screen.getByTestId('activity')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Activity' })).toHaveAttribute('aria-selected', 'true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Folders' }));
+    expect(await screen.findByText('/mnt/To6')).toBeInTheDocument();
+    expect(screen.queryByTestId('activity')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: 'Activity' }));
+    expect(screen.getByTestId('activity')).toBeInTheDocument();
+  });
+
   it('lists each folder with what points at it and its switches', async () => {
-    renderWithClient(<FolderSettings />);
+    renderWithClient(<FolderSettings />, { router: true });
     expect(await screen.findByText('/mnt/To6')).toBeInTheDocument();
     expect(screen.getByText('vps, transmission')).toBeInTheDocument();
     expect(screen.getByText(/Nothing points here any more · folder not found/)).toBeInTheDocument();
@@ -40,7 +52,7 @@ describe('FolderSettings', () => {
   });
 
   it('a switch saves that option for that folder', async () => {
-    renderWithClient(<FolderSettings />);
+    renderWithClient(<FolderSettings />, { router: true });
     await screen.findByText('/mnt/base');
     fireEvent.click(switches()[3]);
     await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/base', { movie_folders: true }));
@@ -49,7 +61,7 @@ describe('FolderSettings', () => {
   it('existing files are only switched on after the preview is confirmed', async () => {
     vi.mocked(api.previewOrganizeFolder).mockResolvedValue({
       dry_run: true, moved: [{ from: '/mnt/To6/A.mkv', to: '/mnt/To6/A/A.mkv' }], skipped: [], themes: ['/mnt/To6/A'] });
-    renderWithClient(<FolderSettings />);
+    renderWithClient(<FolderSettings />, { router: true });
     await screen.findByText('/mnt/To6');
     fireEvent.click(switches()[2]);
     expect(await screen.findByText(/1 movie will be moved into a folder of its own/)).toBeInTheDocument();
@@ -62,7 +74,7 @@ describe('FolderSettings', () => {
     vi.mocked(api.fetchFolderOptions).mockResolvedValue({
       folders: [{ ...to6, options: { ...to6.options, include_existing: true } }, base] });
     vi.mocked(api.previewOrganizeFolder).mockResolvedValue({ dry_run: true, moved: [], skipped: [], themes: [] });
-    renderWithClient(<FolderSettings />);
+    renderWithClient(<FolderSettings />, { router: true });
     await screen.findByText('/mnt/To6');
     fireEvent.click(switches()[2]);
     await waitFor(() => expect(api.saveFolderOptions).toHaveBeenCalledWith('/mnt/To6', { include_existing: false }));
@@ -71,7 +83,7 @@ describe('FolderSettings', () => {
 
   it('says so when there are no folders', async () => {
     vi.mocked(api.fetchFolderOptions).mockResolvedValue({ folders: [] });
-    renderWithClient(<FolderSettings />);
+    renderWithClient(<FolderSettings />, { router: true });
     expect(await screen.findByText(/No destination folders yet/)).toBeInTheDocument();
   });
 });

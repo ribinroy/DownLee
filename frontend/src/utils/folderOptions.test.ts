@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { organizeSummary } from './folderOptions';
+import { organizeSummary, describeJob, clockTime, ago, baseName, describeTheme, downloadLink, themeBadge } from './folderOptions';
+import type { FolderJob } from '../api';
 
 const plan = (moved: number, themes: number, skipped: { path: string; reason: string }[] = []) => ({
   dry_run: true as const,
@@ -25,5 +26,73 @@ describe('organizeSummary', () => {
     ]));
     expect(text).toMatch(/^Nothing to organise right now\. 3 files are left alone \(download in progress, already in its folder\)\./);
     expect(organizeSummary(plan(0, 0, [{ path: '/a/x.mkv', reason: 'r' }]))).toContain('1 file is left alone (r)');
+  });
+});
+
+const job = (over: Partial<FolderJob>): FolderJob => ({ id: 1, kind: 'theme', target: '/m/Dune', queued_at: 1, ...over });
+
+describe('describeJob', () => {
+  it('names each theme outcome with a tone', () => {
+    expect(describeJob(job({}))).toEqual({ label: 'Waiting', tone: 'muted' });
+    expect(describeJob(job({ started_at: 2 }))).toEqual({ label: 'Running', tone: 'running' });
+    expect(describeJob(job({ status: 'done' }))).toEqual({ label: 'Theme saved', tone: 'ok' });
+    expect(describeJob(job({ status: 'done', replaced: true })).label).toBe('Theme replaced');
+    expect(describeJob(job({ status: 'exists' })).tone).toBe('muted');
+    expect(describeJob(job({ status: 'not_found' }))).toEqual({ label: 'No video found', tone: 'warn' });
+    expect(describeJob(job({ status: 'failed' })).tone).toBe('error');
+    expect(describeJob(job({ status: 'recent_failure' })).label).toMatch(/nothing found recently/);
+    expect(describeJob(job({ status: 'no_title' })).tone).toBe('warn');
+    expect(describeJob(job({ status: 'error' }))).toEqual({ label: 'Error', tone: 'error' });
+    expect(describeJob(job({ status: 'weird' }))).toEqual({ label: 'weird', tone: 'muted' });
+  });
+
+  it('sums up an organise run', () => {
+    expect(describeJob(job({ kind: 'organize', status: 'done', moved: 2, skipped: 1, themes: 1 })).label)
+      .toBe('Organised: 2 moved, 1 left alone, 1 theme queued');
+    expect(describeJob(job({ kind: 'organize', status: 'done', themes: 3 })).label).toBe('Organised: 0 moved, 3 themes queued');
+  });
+});
+
+describe('time and names', () => {
+  it('clockTime', () => {
+    expect(clockTime(244)).toBe('4:04');
+    expect(clockTime(3725)).toBe('1:02:05');
+    expect(clockTime(null)).toBe('');
+    expect(clockTime(-1)).toBe('');
+  });
+
+  it('ago', () => {
+    const now = 1_000_000 * 1000;
+    expect(ago(undefined, now)).toBe('');
+    expect(ago(1_000_000 - 10, now)).toBe('just now');
+    expect(ago(1_000_000 - 300, now)).toBe('5 min ago');
+    expect(ago(1_000_000 - 7200, now)).toBe('2 h ago');
+    expect(ago(1_000_000 - 200_000, now)).toBe(new Date((1_000_000 - 200_000) * 1000).toLocaleDateString());
+  });
+
+  it('baseName', () => {
+    expect(baseName('/mnt/To6/Dune/')).toBe('Dune');
+    expect(baseName('/')).toBe('/');
+  });
+});
+
+describe('theme rows and the badge', () => {
+  it('describeTheme', () => {
+    expect(describeTheme({ status: 'running', replaced: false })).toEqual({ label: 'Fetching…', tone: 'running' });
+    expect(describeTheme({ status: 'done', replaced: true }).label).toBe('Theme replaced');
+    expect(describeTheme({ status: 'not_found', replaced: false }).tone).toBe('warn');
+  });
+
+  it('downloadLink', () => {
+    expect(downloadLink('A & B.mkv')).toBe('/?q=A%20%26%20B.mkv');
+  });
+
+  it('themeBadge', () => {
+    expect(themeBadge({ theme: { status: 'done' } })).toEqual({ state: 'done', label: 'Theme' });
+    expect(themeBadge({ theme: { status: 'running' } })!.state).toBe('running');
+    expect(themeBadge({ theme: { status: 'not_found' } })!.state).toBe('missing');
+    expect(themeBadge({ subfolder: 'A', status: 'done' })!.state).toBe('none');
+    expect(themeBadge({ subfolder: 'A', status: 'downloading' })).toBeNull();
+    expect(themeBadge({})).toBeNull();
   });
 });
