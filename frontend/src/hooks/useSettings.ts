@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   fetchMappings, createMapping, updateMapping, deleteMapping,
   fetchCookies, saveCookies, fetchHiddenSettingsTabs, saveHiddenSettingsTabs,
-  getYtdlpVersion, upgradeYtdlp, syncThumbnails, checkFiles, fetchJobSchedules, saveJobSchedule,
+  getYtdlpVersion, upgradeYtdlp, syncThumbnails, checkFiles, runThemeSync, fetchJobSchedules, saveJobSchedule,
   fetchUsers, syncUsers, updateUserRole,
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
@@ -101,6 +101,19 @@ export function useCheckFiles() {
     onSettled: () => {
       qc.invalidateQueries({ queryKey: ['downloads'] });
       qc.invalidateQueries({ queryKey: qk.jobSchedules() });
+    },
+  });
+}
+
+/** The theme sync job: themes and folders change, and so does its last run. */
+export function useThemeSync() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => runThemeSync(),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: qk.jobSchedules() });
+      qc.invalidateQueries({ queryKey: qk.folderActivity() });
+      qc.invalidateQueries({ queryKey: ['settings', 'themes'] });
     },
   });
 }

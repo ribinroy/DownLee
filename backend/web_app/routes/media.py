@@ -218,6 +218,16 @@ class MediaRoutesMixin:
             except Exception as e:
                 return jsonify({"error": str(e)}), 500
 
+        @self.app.route("/api/jobs/theme-sync", methods=["POST"])
+        @token_required
+        def api_theme_sync():
+            """Movie folders: drop themes of deleted movies, queue missing
+            ones - same body the scheduler runs (daily by default)."""
+            try:
+                return jsonify(run_job('theme_sync'))
+            except Exception as e:
+                return jsonify({"error": str(e)}), 500
+
         # --- Job schedules ---------------------------------------------
 
         @self.app.route("/api/jobs/schedules", methods=["GET"])

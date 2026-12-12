@@ -67,7 +67,10 @@ def _configured_roots(seen, include_hidden=False):
         from backend.web_app.torrent import CLIENTS, read_torrent_settings
         settings = read_torrent_settings()
         for client in CLIENTS:
-            note((settings.get(client) or {}).get('local_dir'), client)
+            cfg = settings.get(client) or {}
+            # A hidden client is secured like a secured source: its folder stays
+            # out of the list until the secured view is unlocked
+            note(cfg.get('local_dir'), client, cfg.get('hidden'))
     except Exception as e:  # noqa: BLE001 - the sidebar must still render
         print(f"file explorer: could not read configured folders: {e}")
 

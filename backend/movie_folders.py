@@ -594,6 +594,73 @@ def sync_themes(folder) -> dict:
     return {'themes': themes, 'started': sum(1 for path in themes if request_theme(path))}
 
 
+PARTIAL_SUFFIXES = ('.part', '.ytdl', '.partial', '.tmp', '.!qb', '.aria2')
+
+
+def _still_arriving(movie_dir: Path, active: set) -> bool:
+    """A download writing into this folder now (its record isn't done, or a
+    partial file sits in it): its video may simply not be there yet."""
+    prefix = str(movie_dir) + os.sep
+    if str(movie_dir) in active or any(p.startswith(prefix) for p in active):
+        return True
+    try:
+        return any(e.name.endswith(PARTIAL_SUFFIXES) for e in movie_dir.iterdir())
+    except OSError:
+        return True
+
+
+def remove_orphan_themes(folder, active=None) -> dict:
+    """Movie folders in `folder` whose movie is gone: their theme.mp3 is
+    deleted, and the folder too once nothing else is left in it.
+    -> {themes_removed: [dir], folders_removed: [dir]}."""
+    folder = Path(normalize(folder))
+    out = {'themes_removed': [], 'folders_removed': []}
+    if not folder.is_dir():
+        return out
+    active = _active_paths() if active is None else active
+    for entry in sorted(folder.iterdir()):
+        theme = entry / THEME_NAME
+        if (entry.name.startswith('.') or not entry.is_dir() or not theme.is_file()
+                or _holds_video(entry) or _still_arriving(entry, active)):
+            continue
+        try:
+            theme.unlink()
+        except OSError as e:
+            logger.warning(f"[theme-sync] could not delete {theme}: {e}")
+            continue
+        out['themes_removed'].append(str(entry))
+        try:
+            entry.rmdir()                  # only if nothing else is left
+            out['folders_removed'].append(str(entry))
+        except OSError:
+            pass
+    return out
+
+
+def resync_all() -> dict:
+    """The daily theme sync (Jobs page), over every folder with movie
+    folders on: theme.mp3 of a deleted movie goes (its folder too, when
+    empty), then missing themes are queued - and with "the files already
+    there" on, loose movies are organised first, as on a download event.
+    -> {folders, themes_removed, folders_removed, moved, themes_queued}."""
+    stats = {'folders': 0, 'themes_removed': 0, 'folders_removed': 0, 'moved': 0, 'themes_queued': 0}
+    active = _active_paths()
+    for path, opts in all_options().items():
+        if not opts.get('movie_folders') or not os.path.isdir(path):
+            continue
+        stats['folders'] += 1
+        cleaned = remove_orphan_themes(path, active)
+        stats['themes_removed'] += len(cleaned['themes_removed'])
+        stats['folders_removed'] += len(cleaned['folders_removed'])
+        if opts.get('include_existing'):
+            report = organize_folder(path)
+            stats['moved'] += len(report['moved'])
+            stats['themes_queued'] += len(report['themes']) if opts.get('theme_song') else 0
+        elif opts.get('theme_song'):
+            stats['themes_queued'] += sync_themes(path)['started']
+    return stats
+
+
 def stop() -> dict:
     """The Stop button: drop the waiting theme/organise jobs and kill the
     running yt-dlp. -> {cancelled, stopped}."""
