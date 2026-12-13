@@ -421,6 +421,9 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
 
     movie_dir.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix='.theme-', dir=movie_dir))
+    # mkdtemp makes it 0700; a media server watching the library (Jellyfin
+    # runs as its own user) then fails to read it and drops its watcher.
+    os.chmod(tmp, 0o755)
     try:
         source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', match]
         cmd = [

@@ -161,6 +161,20 @@ def test_a_theme_is_fetched_into_the_movie_folder(monkeypatch, tmp_path):
     assert len(calls) == 1
 
 
+def test_the_temp_folder_is_readable_by_a_media_server(monkeypatch, tmp_path):
+    modes = []
+
+    def run(cmd, timeout):
+        out = Path(cmd[cmd.index('-o') + 1]).parent
+        modes.append(out.stat().st_mode & 0o777)
+        (out / 'theme.mp3').write_bytes(b'ID3')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    monkeypatch.setattr(mf, '_run', run)
+    monkeypatch.setattr(mf, '_ytdlp_path', lambda: 'yt-dlp')
+    assert mf.fetch_theme(tmp_path / 'Dune.2021', 'Dune.2021.mkv') == 'done'
+    assert modes == [0o755]
+
+
 def test_no_result_is_remembered_for_a_while(monkeypatch, tmp_path):
     calls = fake_ytdlp(monkeypatch, write=False, returncode=101)
     assert mf.fetch_theme(tmp_path / 'Dune', 'Dune.mkv') == 'not_found'

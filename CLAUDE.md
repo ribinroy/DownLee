@@ -1196,7 +1196,10 @@ is the transport.
   quality tags stripped, cut at the year), keeps the first result of 30 s -
   10 min (`--match-filter`, `--max-downloads 1`), extracts mp3 into a hidden
   `.theme-*` temp folder and moves `theme.mp3` into the movie folder - the
-  name Plex/Jellyfin play as theme music. The mp3 is **cut to 90 s
+  name Plex/Jellyfin play as theme music. The temp folder is chmodded to
+  755 (`mkdtemp` makes it 700): Jellyfin runs as its own user, and a folder
+  in the library it can't read makes its watcher throw and stop watching
+  the whole library. The mp3 is **cut to 90 s
   (`THEME_CLIP_SECONDS`) from the most replayed part**: the run also prints
   the video's YouTube "Most replayed" heatmap (`--print
   after_move:DOWNLEE_HEATMAP\t%(heatmap)j`, no extra request), and
