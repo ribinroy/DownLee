@@ -119,3 +119,36 @@ export function JobSchedule({
     </div>
   );
 }
+
+/**
+ * One of a job's own switches (`schedule.options[option]`), saved on flip.
+ * While the save is in flight the box shows the value being saved, so it
+ * doesn't flick back until the refetch lands.
+ */
+export function JobOption({
+  jobId, option, schedule, label, hint,
+}: {
+  jobId: string; option: string; schedule: Schedule | undefined;
+  label: string; hint?: string;
+}) {
+  const save = useSaveJobSchedule();
+  useErrorToast(save.error, "Couldn't save the setting");
+  const pending = save.isPending ? save.variables?.update.options?.[option] : undefined;
+  const checked = pending ?? !!schedule?.options?.[option];
+
+  return (
+    <label className="flex items-start gap-2 cursor-pointer select-none mt-2">
+      <input
+        type="checkbox"
+        checked={checked}
+        disabled={!schedule}
+        onChange={e => save.mutate({ jobId, update: { options: { [option]: e.target.checked } } })}
+        className="mt-0.5 w-4 h-4 rounded border-slate-500 bg-slate-800 text-cyan-500 focus:ring-cyan-500 cursor-pointer disabled:opacity-40"
+      />
+      <span>
+        <span className="text-xs text-slate-300">{label}</span>
+        {hint && <span className="block text-[11px] text-slate-500 mt-0.5">{hint}</span>}
+      </span>
+    </label>
+  );
+}

@@ -174,6 +174,18 @@ def test_schedule_saves_are_validated(client, db, auth):
     assert res.status_code == 200 and res.get_json()['schedule']['next_run'] is None
 
 
+def test_schedule_route_saves_a_jobs_options(client, db, auth):
+    body = client.get('/api/jobs/schedules', headers=auth).get_json()
+    assert body['schedules']['sync_thumbnails']['options'] == {'after_download': True}
+    res = client.put('/api/jobs/schedules/sync_thumbnails', headers=auth,
+                     json={'options': {'after_download': False}})
+    assert res.status_code == 200
+    assert res.get_json()['schedule']['options'] == {'after_download': False}
+    assert res.get_json()['schedule']['enabled'] is False        # schedule untouched
+    res = client.put('/api/jobs/schedules/sync_thumbnails', headers=auth, json={'options': {'bogus': True}})
+    assert res.status_code == 400 and 'Unknown option' in res.get_json()['error']
+
+
 def test_check_files_route_reports_a_failing_job(client, db, auth, monkeypatch):
     import backend.jobs as jobs
     monkeypatch.setitem(jobs.JOBS['check_files'], 'run', lambda: (_ for _ in ()).throw(RuntimeError('disk gone')))

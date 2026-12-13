@@ -411,7 +411,18 @@ daemon thread alongside the Flask/asyncio/VPS threads.
   adding an entry there and rendering `<JobSchedule jobId=...>` next to its button.
 - **Schedules are one JSON blob** in the settings table (`job_schedules`), keyed
   by job id: `{enabled, time 'HH:MM', days [0-6], last_run, last_status,
-  last_summary, armed_at}`. Monday = 0, matching `datetime.weekday()`. Times are
+  last_summary, armed_at, options}`.
+- **Job options** are a job's own switches, declared with their defaults in
+  `JOBS[id]['options']` and saved in its schedule entry (`PUT
+  /api/jobs/schedules/<id>` `{options: {...}}`; an unknown key is a 400, an
+  options-only save doesn't re-arm). `job_option(id, key)` reads one and falls
+  back to the default if the store can't be read. UI: `<JobOption>` (in
+  `JobSchedule.tsx`). The one so far: **`sync_thumbnails.after_download`**
+  (default on) - "Take screenshots after each download". Off, a finished
+  video gets its metadata but no screenshots
+  (`file_meta.thumbnails_after_download()`, checked in
+  `poll_and_extract_meta` and Telegram's `_post_restart_meta`) until the Sync
+  thumbnails job runs - so schedule it. Monday = 0, matching `datetime.weekday()`. Times are
   the **server's** local wall clock (the API returns `tz` so the UI can say which).
 - **Catch-up**: a slot missed while the service was down runs on the next tick
   after startup. On a home server, "the 3 AM sweep never happened because you
@@ -452,7 +463,7 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `POST /api/jobs/check-files` - Look on disk for every finished download's file/folder (`local_copy_exists`) and set `file_deleted` to match, both ways -> `{checked, present, missing, marked_missing, restored}` (job `check_files`, schedulable)
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
 - `GET /api/jobs/schedules` - Every job with its schedule, last outcome and next fire time (plus the server's `tz`)
-- `PUT /api/jobs/schedules/<job_id>` - `{enabled?, time? 'HH:MM', days?: [0-6]}` (Monday = 0)
+- `PUT /api/jobs/schedules/<job_id>` - `{enabled?, time? 'HH:MM', days?: [0-6], options?: {...}}` (Monday = 0)
 
 ### Network speed tests (Settings → Network)
 Two links, measured separately, both recorded in the **`speed_tests`** table

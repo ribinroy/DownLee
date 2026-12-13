@@ -243,6 +243,10 @@ JOBS = {
         'label': 'Sync thumbnails',
         'run': run_sync_thumbnails,
         'summarize': _summarize_sync,
+        # Screenshots of each video as it finishes. Off, the downloads have
+        # none until this job runs and fills them in - for a box that would
+        # rather not run four ffmpegs over a 50 GB file the moment it lands.
+        'options': {'after_download': True},
     },
     'ytdlp_upgrade': {
         'label': 'Upgrade yt-dlp',
@@ -296,8 +300,27 @@ def read_schedules():
             # save_schedule(). Kept apart from last_run so the UI never shows a
             # run that did not happen.
             'armed_at': entry.get('armed_at'),
+            'options': _options(job_id, entry.get('options')),
         }
     return schedules
+
+
+def _options(job_id, stored):
+    """A job's options: its defaults, overridden by what was saved."""
+    options = dict(JOBS[job_id].get('options') or {})
+    if isinstance(stored, dict):
+        options.update({k: bool(v) for k, v in stored.items() if k in options})
+    return options
+
+
+def job_option(job_id, key):
+    """One option of a job (see JOBS[...]['options']). Never raises: an
+    unreadable store falls back to the default."""
+    try:
+        return bool(read_schedules()[job_id]['options'].get(key))
+    except Exception:
+        logger.warning("Could not read job option %s.%s", job_id, key, exc_info=True)
+        return bool((JOBS.get(job_id, {}).get('options') or {}).get(key))
 
 
 def _persist(schedules):
@@ -319,7 +342,7 @@ def parse_time(value):
     return hour, minute
 
 
-def save_schedule(job_id, enabled=None, at=None, days=None):
+def save_schedule(job_id, enabled=None, at=None, days=None, options=None):
     """Update one job's schedule. Returns the stored entry.
 
     Any save re-arms the schedule: a slot that already passed today belonged to
@@ -344,7 +367,17 @@ def save_schedule(job_id, enabled=None, at=None, days=None):
         entry['days'] = cleaned
     if enabled is not None:
         entry['enabled'] = bool(enabled)
-    if entry['enabled']:
+    if options is not None:
+        if not isinstance(options, dict):
+            raise ValueError('Options must be an object')
+        unknown = set(options) - set(entry['options'])
+        if unknown:
+            raise ValueError(f"Unknown option: {', '.join(sorted(unknown))}")
+        entry['options'] = _options(job_id, {**entry['options'], **options})
+    # An options-only save leaves the schedule as it was, so it doesn't re-arm
+    # (which would swallow a catch-up run for no reason).
+    rescheduled = at is not None or days is not None or enabled is not None
+    if rescheduled and entry['enabled']:
         now = datetime.now()
         slot = _slot_today(entry, now)
         if slot and slot <= now:

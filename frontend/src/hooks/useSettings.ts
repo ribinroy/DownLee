@@ -8,7 +8,7 @@ import {
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
   reorderRenameRules, testRenameRules, applyRenameRules,
   fetchFolderOptions, saveFolderOptions, previewOrganizeFolder, fetchFolderActivity, refetchTheme, searchThemes, syncThemes, stopFolderJobs, fetchThemeHistory,
-  type ThemeTarget, type ThemeHistoryFilter,
+  type ThemeTarget, type ThemeHistoryFilter, type JobScheduleUpdate,
   type RenameRuleInput, type FolderOptions, type DestinationFolder,
 } from '../api';
 import { qk } from '../api/queryKeys';
@@ -242,7 +242,7 @@ export function useJobSchedules(enabled = true) {
 export function useSaveJobSchedule() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (vars: { jobId: string; update: { enabled?: boolean; time?: string; days?: number[] } }) =>
+    mutationFn: (vars: { jobId: string; update: JobScheduleUpdate }) =>
       saveJobSchedule(vars.jobId, vars.update),
     onSuccess: () => qc.invalidateQueries({ queryKey: qk.jobSchedules() }),
   });

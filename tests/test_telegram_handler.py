@@ -1008,6 +1008,26 @@ def test_post_restart_meta_fills_in_what_is_missing(tg, db, monkeypatch):
     assert calls[-1] == ('meta', '23')
 
 
+def test_post_restart_meta_takes_no_screenshots_when_the_job_option_is_off(tg, db, monkeypatch):
+    calls = []
+
+    async def thumbs(*a):
+        calls.append(a)
+    monkeypatch.setattr('backend.file_meta.generate_thumbnails', thumbs)
+    monkeypatch.setattr('backend.file_meta.find_file', lambda name, source=None, subfolder=None: f'/media/{name}')
+    monkeypatch.setattr('backend.file_meta.thumbnails_after_download', lambda: False)
+    db.add_download(file='v.mp4', status='done', message_id=24)
+    db.update_download_by_message_id(24, file_meta=json.dumps({'duration': 9.0}))
+
+    async def finished():
+        return None
+
+    async def go():
+        await tg._post_restart_meta(24, asyncio.create_task(finished()))
+    run(go())
+    assert calls == []
+
+
 def test_post_restart_meta_skips_thumbnails_without_a_duration(tg, db, monkeypatch):
     calls = []
 
