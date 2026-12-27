@@ -122,11 +122,13 @@ Main Thread
 |        |- Layout.tsx              # Header, shared downloads state, secured toggle
 |        |- DownloadItem.tsx        # Download list item (progress, thumbnails, actions)
 |        |- AddUrlModal.tsx         # URL download dialog (formats + magnet handoff)
+|        |- GlobalAdd.tsx           # Mounted by Layout: floating + / queue / VPS buttons, Ctrl+V a link, drop a .torrent - on every page
 |        |- SourcesSettings.tsx     # Per-source specs (folder/quality/hidden)
 |        |- VpsSettings.tsx         # SSH connection, torrent client, watched folders
 |        |- FolderBrowser.tsx       # Reusable remote/local folder picker
 |        |- explorer/               # File explorer: Sidebar, Toolbar, FileList,
-|        |                          #   ContextMenu, PreviewModal, PropertiesModal
+|        |                          #   ContextMenu, PreviewModal, PropertiesModal,
+|        |                          #   ProgressDock (copy/move/delete rings, bottom right)
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
@@ -138,7 +140,7 @@ Main Thread
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
-|        |- VRVideoPlayer.tsx       # Three.js 180/360 mono/SBS/TB renderer, WebXR, subtitle plane
+|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, WebXR, subtitle plane
 |        |- Toast.tsx               # Toast notifications
 |        |- Tooltip.tsx             # Tooltip component
 |        '- ConfirmDialog.tsx       # Confirmation dialog
@@ -645,8 +647,8 @@ owns all of it.
   `resume_all()` puts stopped + paused downloads back in the line, oldest first,
   rather than resuming them directly: resume-all on twenty must not start
   twenty. Failed ones are left to their own retry - a failure has a reason.
-- UI: `components/DownloadQueue.tsx` - a floating button stacked above the VPS
-  and + buttons showing `running/total`, also shown (as a pause icon with a
+- UI: `components/DownloadQueue.tsx` - a floating button (on every page, via
+  `GlobalAdd`) stacked above the VPS and + buttons showing `running/total`, also shown (as a pause icon with a
   count) while anything is stopped, so resume-all stays reachable after
   stop-all. It opens a modal (bottom sheet on a phone): Stop all (with an
   inline confirm) / Resume all, an "At once" stepper, per-source caps behind
@@ -683,7 +685,7 @@ owns all of it.
 
 ### Magnet Links (Transmission / qBittorrent)
 1. AddUrlModal detects `magnet:` input -> user picks the target client -> `POST /api/torrent/add` (`{magnet, client, download_dir?}`)
-1b. A `.torrent` file reaches the same panel two ways: the modal's upload button, or **dropping the file anywhere on the downloads page** (window-level drag listeners in `DownloadsPage`, with a depth-counted overlay; non-`.torrent` drops flash a rejection instead of letting the browser navigate to the file). **Multiple files at once** are taken: every `.torrent` in the drop is collected (and the upload button is `multiple`), handed to the modal as `initialFiles` — keyed on the array, so a second drop onto an open modal replaces the batch — and posted to `POST /api/torrent/add-file` (multipart) **serially**, one file per request. Each add is an upload plus a client round-trip, and firing ten at a seedbox WebUI at once is a good way to get some rejected. Each file gets its own row (sending / sent / already added / error) and a failure never abandons the rest of the batch; pressing send again retries only the failed ones. A `batchRunning` flag backs the disabled state because the mutation's `isPending` goes false *between* files, which would otherwise re-enable the button mid-batch and allow a parallel run.
+1b. A `.torrent` file reaches the same panel two ways: the modal's upload button, or **dropping the file anywhere in the app** (window-level drag listeners in `components/GlobalAdd.tsx`, mounted once by `Layout`, with a depth-counted overlay; non-`.torrent` drops flash a rejection instead of letting the browser navigate to the file). **Adding a download works on every page**: `GlobalAdd` also owns the floating + (and the queue and VPS buttons stacked above it - the VPS one hidden on the VPS page itself), the add dialog's state, and paste-a-link (Ctrl+V outside an input/textarea/select opens the dialog with the text). Two escape hatches keep it from fighting a page: an element that takes file drops itself carries `data-own-drop` (`OWN_DROP_ATTR`; the explorer's upload area while writable) and drags/drops over it are left alone - the overlay steps aside there; and a page that uses Ctrl+V itself cancels the keydown (the explorer's file clipboard does), which stops the browser firing the paste event, and a paste already `defaultPrevented` is ignored. **Multiple files at once** are taken: every `.torrent` in the drop is collected (and the upload button is `multiple`), handed to the modal as `initialFiles` — keyed on the array, so a second drop onto an open modal replaces the batch — and posted to `POST /api/torrent/add-file` (multipart) **serially**, one file per request. Each add is an upload plus a client round-trip, and firing ten at a seedbox WebUI at once is a good way to get some rejected. Each file gets its own row (sending / sent / already added / error) and a failure never abandons the rest of the batch; pressing send again retries only the failed ones. A `batchRunning` flag backs the disabled state because the mutation's `isPending` goes false *between* files, which would otherwise re-enable the button mid-batch and allow a parallel run.
 2. Backend dispatches via `torrent_add_magnet(client, ...)` (Transmission RPC or qBittorrent WebUI) with optional `download-dir` (e.g. a watched folder, so autoSync fetches the result)
 3. No local download record is created — the torrent lives on the VPS
 4. **Telegram-sourced magnets**: a magnet link posted in a monitored channel is detected in `telegram_handler._handle_new_file()` and handed off to the client resolved by **`torrent_client_for_chat(event.chat_id)`** — the channel's own `torrent_client` (stored per-channel in the `telegram_channels` settings JSON, set via `PATCH /api/settings/telegram/channels/<id>`) if set, else the global **`telegram_default`** fallback (`get_telegram_default()`); if neither is set the bot replies that no client is configured. Routed via `torrent_telegram_dirs(client)` to `<base>/telegram/downloads` (temp in `<base>/telegram/progress`), where `<base>` is the client's configured `download_dir` (or, if blank, a sibling of the client's own default download dir), auto-started, and the bot replies with the torrent name. The per-torrent temp dir is applied right before the add. A background task (`_track_torrent_progress`, given the client) polls the client (`torrent_get()`) every 15s and live-edits that reply (`` `name` download progress: xx% ``) until the torrent completes, errors, or is removed (capped at ~12h). On completion the message becomes a `Reply "download" to this message to download it to DownLee` prompt and the (chat_id, msg_id)→{candidates,...} is recorded in `_pending_downlee`. Replying "download" to that prompt (`_maybe_handle_downlee_reply`, checked at the top of `_handle_new_file`) starts `vps_downloader.start_download()` to pull the completed files VPS→DownLee. On completion the tracker also issues `torrent_set_location()` (move) to force files out of the temp dir, and the DownLee trigger resolves the real remote path over SFTP (`_resolve_existing_remote` tries the final dir then the temp dir) so it works whether or not the client moved the files. The torrent's live name is used, since a magnet's name is a placeholder until metadata arrives. (Replies are used rather than reactions — reaction updates aren't reliably delivered, esp. to bot accounts.) After starting, `_track_downlee_progress` polls the transfer's DB record and live-edits the same Telegram message with `xx%` until done/failed.
@@ -760,9 +762,13 @@ a pulled USB drive disappears from the sidebar.
   plain `rmtree` stopped at the first folder Plex or a torrent client owns and left half a
   folder behind with one opaque error, so instead everything removable goes and the
   result comes back `partial` with the count left and the blocking folders named
-  (parents' ENOTEMPTY is a consequence and isn't reported). While the request runs
-  the floating selection bar shows "Deleting…" / "Moving to the trash…" in place of
-  its buttons, and the delete actions are disabled. The bar carries both deletes -
+  (parents' ENOTEMPTY is a consequence and isn't reported). A delete hands over
+  to a **progress ring** at once (see the progress dock below): the selection is
+  cleared, so the bar is free again, and several deletes can run side by side - a
+  path already being deleted is filtered out of a second one rather than sent
+  twice. A delete has no progress of its own, so its ring spins; clicking it
+  expands a card naming what goes, how (trash / permanent / the VPS) and for how
+  long it has run. The bar carries both deletes -
   Trash and a solid red Delete (permanent; "Delete on VPS" for a VPS selection,
   which has no trash). The trash path is reported by `/api/files/list` (only once it
   exists) and linked in the sidebar.
@@ -815,10 +821,15 @@ a pulled USB drive disappears from the sidebar.
     finish, gets a finished job back inline, or opens the details modal - so a
     copy that ended while no tab was watching still shows up on the next load.
   - UI: `useFileTransfers()` polls every 1s while a job runs. Running jobs and
-    unacknowledged finished ones sit in the explorer's floating bar as one
-    pill (spinner, title, aggregate bar, %); clicking it opens
-    `TransfersModal` - **one tab per job** when there are several (status icon
-    + %, defaulting to the first running one), and for the selected job: bytes
+    unacknowledged finished ones are **rings in the progress dock**
+    (`components/explorer/ProgressDock.tsx`): fixed at the bottom right, in a
+    row that grows leftwards from the app's + button (`flex-row-reverse`,
+    wrapping upwards on a narrow screen) - one ring per job and per delete,
+    filled to the job's %, with the % (or a pause / check / warning icon) in
+    the middle and a copy / move / trash badge. Clicking a job's ring opens
+    `TransfersModal` on **that job's tab** (`initialId`) - **one tab per job**
+    when there are several (status icon + %, else defaulting to the first
+    running one), and for the selected job: bytes
     done/total, files, speed, time left, the file being written with its own
     bar, per-item errors, Cancel / dismiss, a link to the destination, and the
     **file list** - every planned file with its state (copying first, then
@@ -953,11 +964,16 @@ a pulled USB drive disappears from the sidebar.
   the padding transitions with it, and a list scrolled to the bottom is held there
   while the padding grows so the last rows ride up above the bar. The current directory lives in the URL
   (`/files?path=...`), so browser back/forward is the explorer's history.
-  **Click opens; press-and-hold selects** (`useRowPress` in `FileList.tsx`, 450 ms,
-  cancelled by any real pointer movement, and it swallows the `click` that follows
-  the hold). Once anything is selected the list is in selection mode, so further
-  clicks toggle items rather than navigating away mid-selection; ctrl-click and
-  shift-click still select directly with a mouse. Everything else is desktop
+  **A plain click always opens; ctrl/⌘-click selects** (shift-click for a range),
+  even with something already selected - a selection left by a right-click, a
+  rename or a `?select=` link used to put the list in "selection mode", so the
+  next click on a folder ticked it instead of going in. On touch, **press-and-hold
+  selects** (`useRowPress` in `FileList.tsx`, 450 ms, cancelled by any real pointer
+  movement, and it swallows the `click` that follows the hold), and only a
+  selection *started by a hold* makes further taps tick items off
+  (`holdModeRef`, cleared once the selection is empty) - a phone has no ctrl key.
+  Rows and grid cells highlight on hover (a cyan edge / border) and use a pointer
+  cursor, since a click opens them. Everything else is desktop
   standard: right-click menu, F2 rename, Delete to trash (Shift+Delete permanent),
   Ctrl+A/C/X/V, Enter to open, Backspace for up, drag-and-drop upload. On coarse
   pointers the native contextmenu is suppressed (the hold is the select gesture)
@@ -982,7 +998,11 @@ reloads or rewinds. The browser's native controls are never shown.
 - **The overlay carries what the native controls used to**: play/pause, seek,
   mute + volume (hover/focus reveals the slider on small screens), a playback
   speed select (`PLAYBACK_RATES`), the headset button and fullscreen. Keys:
-  space/K play, ←/→ ±5s, M mute, F fullscreen. The chosen subtitle track is
+  space/K play, ←/→ ±5s, M mute, F fullscreen. **In a video the arrows are
+  the player's**: the explorer preview (`FilePreviewModal`) pages to the
+  previous/next file on ←/→ only for non-video files - otherwise one key
+  press would both seek and throw the playback away; its on-screen chevrons
+  still page. The chosen subtitle track is
   always `hidden` (firing `cuechange`, never painted) and drawn on the
   renderer's subtitle plane.
 - **Gestures on the picture** (`utils/playerGestures.ts` holds the decisions,
@@ -1011,11 +1031,17 @@ reloads or rewinds. The browser's native controls are never shown.
     `index.css`). The picture is `touch-none` so the browser never scrolls
     or double-tap-zooms instead.
 
-- **Projection** (`utils/vr.ts`): `flat`, or `180|360` × `mono|sbs|tb`.
+- **Projection** (`utils/vr.ts`): `flat`, or `180|360|fisheye` × `mono|sbs|tb`.
   `detectProjection(name, aspect)` guesses from the filename tags VR files
-  carry (`_180`, `_LR`/`_SBS`/`_3DH`, `_TB`/`_OU`, `_360`, `MKX200`, `FISHEYE`,
-  `VR`); the aspect ratio only settles the layout once the name says VR at all
-  - a square untagged clip is not a 180° film. A manual pick is remembered per
+  carry (`_180`, `_LR`/`_SBS`/`_3DH`, `_TB`/`_OU`, `_360`, `VR`, and the
+  fisheye lens tags); the aspect ratio only settles the layout once the name
+  says VR at all - a square untagged clip is not a 180° film. **A lens tag
+  makes it `fisheye-*`** (stereo settled as for 180°: SBS/TB tags, else the
+  aspect, else side by side), and names the field of view the frame is drawn
+  with (`detectLens()` / `fisheyeFov()`, the same table as `backend/vr.py`
+  `LENSES`): MKX200 → 200°, MKX220/VRCA220 → 220°, RF52/FISHEYE190 → 190°,
+  plain FISHEYE → 180°; a fisheye picked by hand on an untagged name is 180°
+  (`FISHEYE_FOV`). A manual pick is remembered per
   filename in `localStorage` (`rememberProjection`), cleared by picking the
   detected one again. The toolbar select marks the guess with "· auto".
 - **The sphere** (`VRVideoPlayer.tsx`): an inverted `SphereGeometry` with
@@ -1025,6 +1051,16 @@ reloads or rewinds. The browser's native controls are never shown.
   eye = left half / top half), on three's WebXR layers (left 1, right 2); the
   desktop camera also takes layer 1 so it shows the left eye. Mono sits on
   layer 0.
+- **Fisheye** (`fisheyeGeometry()`): each eye's square of the frame is a
+  circular *equidistant* fisheye image. The mesh is a spherical cap of the
+  lens's fov around -Z (a `SphereGeometry` theta cap rotated from +Y, inverted
+  like the sphere), and each vertex's UV comes from its direction
+  (`fisheyeUv()`, pure and tested): the angle θ off the axis lands at radius
+  θ / (fov/2) × 0.5 from the image centre, at the direction's azimuth. UVs
+  follow positions, so there is no seam; a 200°/220° lens is a cap past the
+  hemisphere. Stereo halving and the layers are the sphere's (`halveUv()`).
+  The fov arrives as the `fisheyeFov` prop (`VideoPlayer` passes
+  `fisheyeFov(name)`).
 - **The three.js renderer is a lazy chunk** (~0.5 MB) that the list and the
   login page never load. Fetching it at the moment VR is switched on is what
   the "Loading VR player" screen was, so `lib/vrPreload.ts` fetches it early
@@ -1103,8 +1139,12 @@ doesn't have. `backend/vr.py` builds that JSON from the finished downloads;
   All videos · VR · one per source. Only finished single-file videos still on
   disk (`library_downloads`); folder pulls are left out.
 - **Projection is shared with the web player.** `detect_projection` is a
-  port of `utils/vr.ts` plus the lens tags the web player can't render
-  (MKX200/220, VRCA220, RF52, FISHEYE190 → `fisheye` with the lens's fov).
+  port of `utils/vr.ts`: a lens tag (MKX200/220, VRCA220, RF52, FISHEYE190,
+  FISHEYE) makes it `fisheye-mono|sbs|tb` with the lens's fov, which maps to
+  HereSphere `projection: 'fisheye'` + `lens` (MKX200/MKX220/VRCA220, else
+  Linear) + `fov`, and DeoVR `screenType` `mkx200`/`rf52`/`fisheye`. A
+  fisheye pick on a name with no lens is plain FISHEYE at 180°; an
+  equirect pick drops the name's lens (`projection_for`).
   A manual pick in the player is saved to **`downloads.vr_projection`**
   (`GET/PUT /api/downloads/<id>/projection`, optimistic in
   `useSaveDownloadProjection`) and wins over the guess in both the player
@@ -1377,9 +1417,10 @@ calls `logsafe.install(LOG_FILE)`.
   bar or button over the content, not a new row that shoves the list down and
   leaves an empty band when it disappears. If a floating surface already exists
   on the page, put the new state *inside* it rather than adding a second one.
-  Examples: the file explorer's selection bar (selection, clipboard and delete
-  progress all share one pill) and the downloads page's queue button (the
-  running/total count, with the details in a modal).
+  Examples: the file explorer's selection bar (selection and clipboard share
+  one pill), its progress dock (copies, moves and deletes as rings beside the +
+  button, details on click) and the queue button (the running/total count,
+  with the details in a modal).
   - **The content clears it instead of hiding under it.** The scrolling list
     pads its end by the floating element's measured height (a ResizeObserver
     into a CSS variable, since it can wrap to two lines on a phone), so the

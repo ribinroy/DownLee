@@ -167,6 +167,14 @@ describe('TransfersModal - several jobs', () => {
     await waitFor(() => expect(files.fetchTransferFiles).toHaveBeenCalledWith('j0'));
   });
 
+  it('opened from one job\'s ring, that job\'s tab is the one shown', () => {
+    const done = job({ id: 'j0', status: 'done', finished_at: 120, paths: ['/a/x.txt', '/a/y.txt'] });
+    vi.mocked(files.fetchTransferFiles).mockImplementation(async (id) => listing(id, []));
+    renderWithClient(<TransfersModal transfers={[done, job({ id: 'j1' })]} initialId="j0" onClose={() => {}} onOpenDest={() => {}} />);
+    expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('Copied 2 items to Films')).toBeInTheDocument();
+  });
+
   it('says so when there is nothing, and closes on the X or the backdrop', () => {
     const onClose = vi.fn();
     renderWithClient(<TransfersModal transfers={[]} onClose={onClose} onOpenDest={() => {}} />);

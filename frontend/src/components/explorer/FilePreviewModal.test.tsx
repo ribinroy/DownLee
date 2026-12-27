@@ -66,11 +66,21 @@ describe('FilePreviewModal - paging through the folder', () => {
     expect(onNavigate).toHaveBeenLastCalledWith(siblings[0]);
     fireEvent.click(screen.getByTitle('c.txt'));
     expect(onNavigate).toHaveBeenLastCalledWith(siblings[2]);
+    expect(onNavigate).toHaveBeenCalledTimes(2);
+  });
+
+  it('the arrow keys page through images and other files', () => {
+    const { onNavigate } = renderModal(entry('c.txt'));
     fireEvent.keyDown(document, { key: 'ArrowLeft' });
-    expect(onNavigate).toHaveBeenLastCalledWith(siblings[0]);
+    expect(onNavigate).toHaveBeenLastCalledWith(siblings[1]);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
+  });
+
+  it('in a video the arrow keys are the player\'s seek, not paging', () => {
+    const { onNavigate } = renderModal(entry('b.mp4'));
+    fireEvent.keyDown(document, { key: 'ArrowLeft' });
     fireEvent.keyDown(document, { key: 'ArrowRight' });
-    expect(onNavigate).toHaveBeenLastCalledWith(siblings[2]);
-    expect(onNavigate).toHaveBeenCalledTimes(4);
+    expect(onNavigate).not.toHaveBeenCalled();
   });
 
   it('has no previous at the start and no next at the end; the keys do nothing there', () => {

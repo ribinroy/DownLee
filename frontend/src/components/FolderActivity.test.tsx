@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
@@ -29,6 +29,8 @@ beforeEach(() => {
   vi.mocked(api.fetchThemeHistory).mockResolvedValue({ items: [saved, missed], total: 2 });
   vi.mocked(api.searchThemes).mockResolvedValue({ path: saved.movie_dir, query: 'q', results: [] });
 });
+
+afterEach(() => { vi.useRealTimers(); });
 
 describe('FolderActivity', () => {
   it('shows what runs now, what waits and folders organised', async () => {
@@ -126,6 +128,11 @@ describe('FolderActivity', () => {
   });
 
   it('lists every job running at once', async () => {
+    // The fixtures are relative to `now`, taken when this file loaded; the
+    // live timer reads the clock, so pin Date there (timers stay real, so
+    // findBy still polls) or the elapsed time depends on how slow the run is.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(now * 1000);
     const dune = { id: 5, kind: 'theme' as const, target: '/mnt/To6/Dune', queued_at: now - 5, started_at: now - 3 };
     const heat = { id: 7, kind: 'theme' as const, target: '/mnt/To6/Heat', queued_at: now - 5, started_at: now - 1 };
     vi.mocked(api.fetchFolderActivity).mockResolvedValue({ current: dune, running: [dune, heat], queued: [], recent: [] });
@@ -137,7 +144,7 @@ describe('FolderActivity', () => {
     expect(screen.getByRole('button', { name: 'Stop all (2)' })).toBeInTheDocument();
     // A running fetch is a history row with a live timer in its Status
     const rows = screen.getAllByRole('row').slice(1);
-    expect(within(rows[0]).getByText(/Fetching 0:1[67]/)).toBeInTheDocument();
+    expect(within(rows[0]).getByText('Fetching 0:16')).toBeInTheDocument();
     expect(within(rows[0]).queryByText(/took/)).toBeNull();
     expect(within(rows[0]).queryByRole('button', { name: /Play the theme/ })).toBeNull();
   });

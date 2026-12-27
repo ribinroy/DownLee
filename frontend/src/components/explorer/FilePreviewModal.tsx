@@ -7,7 +7,8 @@ import { useFileText } from '../../hooks/useFiles';
 import { formatBytes } from '../../utils/format';
 import { VideoPlayer } from '../VideoPlayer';
 
-/** Preview for one file, with arrow-key paging through the folder's siblings. */
+/** Preview for one file, with arrow-key paging through the folder's siblings
+ *  (except in a video, where the arrows seek). */
 export function FilePreviewModal({
   entry, siblings, onClose, onNavigate,
 }: {
@@ -19,10 +20,14 @@ export function FilePreviewModal({
   const index = siblings.findIndex(e => e.path === entry.path);
   const prev = index > 0 ? siblings[index - 1] : null;
   const next = index >= 0 && index < siblings.length - 1 ? siblings[index + 1] : null;
+  const isVideo = entry.kind === 'video';
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
+      // In a video the arrows belong to the player (seek -5 s / +5 s); paging
+      // as well would throw away the playback. The on-screen buttons still page.
+      if (isVideo) return;
       if (e.key === 'ArrowLeft' && prev) onNavigate(prev);
       if (e.key === 'ArrowRight' && next) onNavigate(next);
     };
@@ -32,7 +37,7 @@ export function FilePreviewModal({
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
     };
-  }, [onClose, onNavigate, prev, next]);
+  }, [onClose, onNavigate, prev, next, isVideo]);
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center">

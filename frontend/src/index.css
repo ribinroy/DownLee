@@ -111,3 +111,9 @@ body {
   0%, 55% { opacity: 1; transform: scale(1); }
   100% { opacity: 0; transform: scale(0.95); }
 }
+
+/* A progress ring popping into the explorer's dock. */
+@keyframes ring-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.85); }
+  to { opacity: 1; transform: none; }
+}

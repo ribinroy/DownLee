@@ -5,7 +5,7 @@ import { useSubtitleTracks, useDownloadProjection, useSaveDownloadProjection } f
 import { loadVRPlayer, preloadVRPlayer } from '../lib/vrPreload';
 import { getSubtitleUrl, type SubtitleSource } from '../api/subtitles';
 import {
-  PROJECTIONS, detectProjection, recallProjection, rememberProjection, type Projection,
+  PROJECTIONS, detectProjection, fisheyeFov, recallProjection, rememberProjection, type Projection,
 } from '../utils/vr';
 
 const VRVideoPlayer = lazy(() => loadVRPlayer().then((m) => ({ default: m.VRVideoPlayer })));
@@ -242,7 +242,7 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
                 </div>
               }
             >
-              <VRVideoPlayer video={video} projection={projection} subtitle={cue} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined} />
+              <VRVideoPlayer video={video} projection={projection} fisheyeFov={fisheyeFov(name)} subtitle={cue} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined} />
             </Suspense>
           </div>
         )}
