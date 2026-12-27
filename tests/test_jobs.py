@@ -23,3 +23,13 @@ def test_check_files_route_runs_the_job(client, db, auth):
     res = client.post('/api/jobs/check-files', headers=auth)
     assert res.status_code == 200
     assert res.get_json()['checked'] == 0
+
+
+def test_a_running_scheduler_can_be_asked_whether_it_is_alive_and_joined():
+    """Its stop flag must not shadow Thread's private `_stop()`."""
+    from backend import jobs
+    scheduler = jobs.JobScheduler(interval=0.01)
+    scheduler.tick = lambda *a: scheduler._stopping.set()
+    scheduler.start()
+    scheduler.join(10)
+    assert not scheduler.is_alive()

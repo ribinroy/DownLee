@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity, Music } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
@@ -24,6 +24,7 @@ import { SpeedLimitSettings } from '../components/SpeedLimitSettings';
 import { VrSettings } from '../components/VrSettings';
 import { MediaServersSettings } from '../components/MediaServersSettings';
 import { FolderSettings } from '../components/FolderSettings';
+import { AudioSettings } from '../components/AudioSettings';
 import { DuplicateFinder } from '../components/DuplicateFinder';
 import { StatusSettings } from '../components/StatusSettings';
 import { LowDiskSettings } from '../components/LowDiskSettings';
@@ -31,8 +32,8 @@ import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | 'media-servers' | 'speed' | 'status' | typeof VISIBILITY_TAB;
-const TAB_IDS: TabType[] = ['password', 'status', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage', VISIBILITY_TAB];
+type TabType = 'password' | 'sources' | 'folders' | 'audio' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | 'media-servers' | 'speed' | 'status' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'status', 'sources', 'folders', 'audio', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage', VISIBILITY_TAB];
 
 export function SettingsPage() {
   const { refreshDownloads, showSecured } = useLayoutContext();
@@ -200,6 +201,7 @@ export function SettingsPage() {
     { id: 'status', label: 'Status', description: 'Is everything working?', icon: Activity, show: true },
     { id: 'sources', label: 'Sources', description: 'Per-source folders & defaults', icon: Globe, show: true },
     { id: 'folders', label: 'Movies & themes', description: 'Movie folders & theme songs', icon: Clapperboard, show: true },
+    { id: 'audio', label: 'Audio', description: 'Music folder, format & quality', icon: Music, show: true },
     { id: 'renaming', label: 'Renaming', description: 'Rewrite filenames before download', icon: Wand2, show: true },
     { id: 'cookies', label: 'Cookies', description: 'yt-dlp browser cookies', icon: Cookie, show: true },
     { id: 'telegram', label: 'Telegram', description: 'Account login & monitored channels', icon: Send, show: true },
@@ -417,6 +419,8 @@ export function SettingsPage() {
             <DuplicateFinder />
           </div>
         )}
+
+        {shownTab === 'audio' && <AudioSettings />}
 
         {shownTab === 'vr' && <VrSettings />}
 

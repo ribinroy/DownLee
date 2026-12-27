@@ -11,6 +11,7 @@ import bcrypt
 from sqlalchemy import case, create_engine, Column, Integer, BigInteger, String, Float, DateTime, Text, Boolean, Index, text as sql_text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, scoped_session
+from backend.audio import decode as decode_audio
 
 Base = declarative_base()
 
@@ -90,6 +91,9 @@ class Download(Base):
     # Height of the yt-dlp format picked, so when `format_id` is gone by the
     # time the download starts, the closest quality is taken instead.
     format_height = Column(Integer, nullable=True)
+    # Only the sound was asked for: '<mp3|m4a>:<quality>' (backend/audio.py),
+    # with its folder in `dest_base`; NULL = a normal download.
+    audio = Column(String(20), nullable=True)
 
     def to_dict(self):
         """Convert model to dictionary"""
@@ -124,6 +128,7 @@ class Download(Base):
             'subfolder': self.subfolder,
             'start_at': f"{self.start_at.isoformat()}Z" if self.start_at else None,
             'format_height': self.format_height,
+            'audio': decode_audio(self.audio),
         }
 
 
@@ -592,6 +597,9 @@ class DatabaseManager:
             if 'format_height' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN format_height INTEGER'))
                 conn.commit()
+            if 'audio' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN audio VARCHAR(20)'))
+                conn.commit()
             theme_columns = [c['name'] for c in inspector.get_columns('theme_downloads')]
             if 'clip_start' not in theme_columns:
                 conn.execute(text('ALTER TABLE theme_downloads ADD COLUMN clip_start FLOAT'))
@@ -817,7 +825,7 @@ class DatabaseManager:
                      error=None, downloaded_bytes=0, total_bytes=0, pending_time=None,
                      message_id=None, downloaded_from='telegram', url=None, author=None,
                      chat_id=None, dest_base=None, queue_position=None, format_id=None,
-                     subfolder=None, start_at=None, format_height=None):
+                     subfolder=None, start_at=None, format_height=None, audio=None):
         """Add a new download entry"""
         session = self.get_session()
         try:
@@ -846,6 +854,7 @@ class DatabaseManager:
                 subfolder=subfolder,
                 start_at=start_at,
                 format_height=format_height,
+                audio=audio,
             )
             session.add(download)
             session.commit()
@@ -933,7 +942,7 @@ class DatabaseManager:
         """Only the columns that say where each live download's file is - a
         rename looks through the whole library for records it affects."""
         cols = ('id', 'message_id', 'file', 'status', 'subfolder', 'dest_base',
-                'downloaded_from', 'url', 'file_deleted')
+                'downloaded_from', 'url', 'file_deleted', 'audio')
         session = self.get_session()
         try:
             rows = session.query(*(getattr(Download, c) for c in cols)).filter(

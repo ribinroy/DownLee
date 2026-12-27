@@ -81,7 +81,7 @@ def test_a_job_has_its_own_limit_and_ends_even_when_it_raises():
 
 
 def test_a_finished_thread_is_not_alive_even_with_a_shadowed_stop():
-    """JobScheduler keeps an Event in Thread._stop, which breaks is_alive()."""
+    """An Event kept in Thread._stop breaks is_alive()."""
     class Odd(threading.Thread):
         def __init__(self):
             super().__init__()
@@ -152,15 +152,21 @@ def test_the_download_queue_reports(monkeypatch):
 @pytest.mark.parametrize('worker', ['net_watchdog', 'job_scheduler'])
 def test_the_stoppable_loops_report(monkeypatch, worker):
     from backend import jobs, netwatch
-    module, thread, flag = ((netwatch, netwatch.NetworkWatchdog(interval=0.01), '_stopping')
-                            if worker == 'net_watchdog' else (jobs, jobs.JobScheduler(interval=0.01), '_stop'))
+    module, thread = ((netwatch, netwatch.NetworkWatchdog(interval=0.01)) if worker == 'net_watchdog'
+                      else (jobs, jobs.JobScheduler(interval=0.01)))
     monkeypatch.setattr(module.time, 'sleep', lambda _s: None)
 
+    ticks = []
+
     def tick():
-        getattr(thread, flag).set()
+        ticks.append(1)
+        if len(ticks) > 5:
+            raise SystemExit('it was told to stop and went on')
+        thread._stopping.set()
         raise RuntimeError('boom')
     monkeypatch.setattr(thread, 'tick', tick)
     thread.run()
+    assert ticks == [1]
     assert hb.snapshot(worker)['last_error']['message'] == 'boom'
 
 

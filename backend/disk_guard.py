@@ -167,6 +167,9 @@ def _bytes_there(folder, row):
     name = row.get('file')
     if not name:
         return 0
+    if row.get('audio'):
+        from backend.audio import bytes_there
+        return bytes_there(row)
     folder = folder / (row.get('subfolder') or '')
     for candidate in (folder / name, folder / f'{name}.part'):
         if candidate.is_dir():

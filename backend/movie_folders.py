@@ -1116,8 +1116,8 @@ def activity() -> dict:
 def handle_event(download: dict, phase: str):
     """Do this download's part: its theme, and with `include_existing` the
     rest of its folder. Called on the worker thread."""
-    if not download or download.get('deleted_at'):
-        return
+    if not download or download.get('deleted_at') or download.get('audio'):
+        return  # a song is never a movie, wherever it is saved
     base = destination_base(download)
     opts = options_for(base)
     if not opts['movie_folders']:

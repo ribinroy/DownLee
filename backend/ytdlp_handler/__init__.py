@@ -6,6 +6,7 @@ import subprocess
 import json
 import re
 import os
+import signal
 import time
 import logging
 from datetime import datetime
@@ -14,6 +15,7 @@ from urllib.parse import urlparse
 from backend.config import DOWNLOAD_DIR
 from backend.database import get_db, generate_uuid
 from backend.web_app import get_socketio
+from backend import audio as audio_only
 from backend import errors, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.utils import ytdlp_tool_args
@@ -54,6 +56,7 @@ class YtdlpDownloader:
     def __init__(self, download_tasks):
         self.download_tasks = download_tasks
         self.processes = {}  # Track running yt-dlp processes by message_id
+        self._groups = set()  # ... those that lead a process group of their own
 
     def get_domain(self, url: str) -> str:
         """Extract site name from URL (e.g., youtube.com -> youtube)"""
@@ -203,6 +206,8 @@ class YtdlpDownloader:
                 'uploader': info.get('uploader'),
                 'formats': formats,
                 'best_format_id': best_format_id,
+                # What "audio only" would fetch, or null: it has no sound
+                'audio': audio_only.describe(info, self.get_domain(url)),
             }
             if warnings:
                 resp['warnings'] = warnings
@@ -361,7 +366,17 @@ class YtdlpDownloader:
         # A movie in a folder of its own (backend/movie_folders.py), decided
         # when the download was created - a resume lands in the same place.
         record = db.get_download_by_message_id(message_id) or {}
-        if record.get('subfolder'):
+        audio = record.get('audio')
+        if audio:
+            try:
+                output_dir = audio_only.prepare(record)
+                if (record.get('progress') or 0) >= audio_only.CONVERTING:
+                    db.update_download_by_message_id(message_id, progress=98.9)  # not again yet
+            except (audio_only.AudioError, OSError) as e:
+                self._fail(message_id, source, str(e), 'audio_folder')
+                self.download_tasks.pop(message_id, None)
+                return
+        elif record.get('subfolder'):
             output_dir = output_dir / record['subfolder']
         output_dir.mkdir(parents=True, exist_ok=True)
         print(f"[yt-dlp] Output folder: {output_dir}")
@@ -378,6 +393,7 @@ class YtdlpDownloader:
             print(f"[yt-dlp] No custom title, using yt-dlp title")
 
         governor = None
+        converting, produced = False, None
         try:
             print(f"[yt-dlp] Output dir: {output_dir}")
 
@@ -386,7 +402,7 @@ class YtdlpDownloader:
                 self.YTDLP_PATH,
                 '--newline',  # Output progress on new lines
                 '-c',  # Continue/resume partial downloads
-                '-o', output_template,
+                *(audio_only.ytdlp_args(audio, output_dir) if audio else ['-o', output_template]),
                 '--no-mtime',  # Don't set file modification time
                 '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
                 *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
@@ -405,7 +421,7 @@ class YtdlpDownloader:
             cmd.extend(self._get_cookie_args())
 
             # Add format selection if specified
-            if format_id and format_id != 'best':
+            if format_id and format_id != 'best' and not audio:
                 # Request specific format + best audio, or just the format if it has audio
                 cmd.extend(['-f', self.format_selector(format_id, record.get('format_height'))])
 
@@ -419,8 +435,13 @@ class YtdlpDownloader:
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
+                # Stopping it has to stop its ffmpeg too: a conversion can go
+                # on for minutes, into the folder a restart works in
+                **({'start_new_session': True} if audio else {}),
                 **governor.spawn_kwargs()
             )
+            if audio:
+                self._groups.add(message_id)
             governor.start()
             print(f"[yt-dlp] Process started: PID {process.pid}")
 
@@ -439,9 +460,19 @@ class YtdlpDownloader:
                 if _REASON.match(line_str):
                     said.append(line_str)
 
+                if audio:
+                    if line_str.startswith(audio_only.MARKER):
+                        produced = line_str[len(audio_only.MARKER):]
+                        continue
+                    if not converting and audio_only.is_converting(line_str):
+                        converting = True
+                        self._show_converting(message_id, final_total_bytes)
+
                 # Parse progress
                 progress_info = self.parse_progress(line_str)
-                if progress_info:
+                if progress_info and not converting:
+                    if audio:  # 99 and up means it is being converted
+                        progress_info['progress'] = min(progress_info['progress'], 98.9)
                     now = datetime.now().timestamp()
 
                     # Track total bytes for metrics
@@ -481,6 +512,9 @@ class YtdlpDownloader:
                             progress_info.get('pending_time')
                         )
 
+                if audio:
+                    continue  # its name is settled, and these lines are parts of it
+
                 # Check for filename
                 if '[download] Destination:' in line_str:
                     filename = line_str.split('[download] Destination:')[-1].strip()
@@ -506,7 +540,9 @@ class YtdlpDownloader:
             await process.wait()
             print(f"[yt-dlp] Process exited with code: {process.returncode}")
 
-            if process.returncode == 0:
+            if audio:
+                self._finish_audio(record, produced, said, source, download_start_time)
+            elif process.returncode == 0:
                 db.update_download_by_message_id(
                     message_id,
                     status='done',
@@ -560,11 +596,15 @@ class YtdlpDownloader:
             print(f"[yt-dlp] Download cancelled: {message_id}")
             # Kill the process if cancelled
             if message_id in self.processes:
-                self.processes[message_id].terminate()
+                self._signal(message_id, signal.SIGTERM)
                 try:
                     await asyncio.wait_for(self.processes[message_id].wait(), timeout=5)
+                    if audio:
+                        self._signal(message_id, signal.SIGKILL)  # an ffmpeg that outlived it
                 except asyncio.TimeoutError:
-                    self.processes[message_id].kill()
+                    self._signal(message_id, signal.SIGKILL)
+            if audio and (db.get_download_by_message_id(message_id) or {}).get('deleted_at'):
+                audio_only.discard(record)
 
             db.update_download_by_message_id(message_id, status='stopped', speed=0)
             self.emit_status(message_id, 'stopped')
@@ -585,11 +625,14 @@ class YtdlpDownloader:
             if governor:
                 await governor.close()
             self.processes.pop(message_id, None)
+            self._groups.discard(message_id)
             self.download_tasks.pop(message_id, None)
 
-    def start_download(self, url: str, loop, format_id: str = None, title: str = None, ext: str = None, filesize: int = None, resolution: str = None, author: str = None, start_at: datetime = None) -> dict:
+    def start_download(self, url: str, loop, format_id: str = None, title: str = None, ext: str = None, filesize: int = None, resolution: str = None, author: str = None, start_at: datetime = None, audio: dict = None) -> dict:
         """Start a new download and return the download info. With `start_at`
-        (naive UTC) only the record is made; the queue starts it then."""
+        (naive UTC) only the record is made; the queue starts it then. `audio`
+        ({format, quality, folder}, from audio.parse_request) fetches only the
+        sound."""
         db = get_db()
 
         # If title/ext not provided, check URL to get info
@@ -617,7 +660,12 @@ class YtdlpDownloader:
         # A movie gets a folder of its own when its destination asks for it.
         from backend.movie_folders import movie_subfolder
         from backend.utils import resolve_spec, spec_folder
-        subfolder = movie_subfolder(spec_folder(resolve_spec(domain), DOWNLOAD_DIR / "Videos"), filename)
+        subfolder = dest_base = None
+        if audio:
+            filename = audio_only.file_name(title, audio['format'], domain, audio['folder'])
+            dest_base, format_id, resolution = audio['folder'], None, None
+        else:
+            subfolder = movie_subfolder(spec_folder(resolve_spec(domain), DOWNLOAD_DIR / "Videos"), filename)
 
         # Add to database - running, or waiting its turn in the download queue
         from backend.download_queue import admit
@@ -639,8 +687,10 @@ class YtdlpDownloader:
             subfolder=subfolder,
             start_at=start_at,
             format_height=self._height_of(resolution),
+            dest_base=dest_base,
+            audio=audio_only.encode(audio) if audio else None,
         ), start_at=start_at, target={'message_id': message_id, 'file': filename, 'downloaded_from': domain, 'url': url,
-                   'subfolder': subfolder, 'total_bytes': filesize or 0})
+                   'subfolder': subfolder, 'dest_base': dest_base, 'audio': audio, 'total_bytes': filesize or 0})
         if not start_at:  # else the queue announces it when its time comes
             from backend.movie_folders import download_event
             download_event(message_id, 'start')
@@ -726,10 +776,64 @@ class YtdlpDownloader:
             asyncio.run_coroutine_threadsafe(poll_and_extract_meta(message_id), loop)
         return True
 
+    def _signal(self, message_id, sig):
+        """Signal a yt-dlp process, with its ffmpeg where it leads a group."""
+        process = self.processes[message_id]
+        if message_id in self._groups:
+            try:
+                os.killpg(process.pid, sig)
+            except ProcessLookupError:
+                pass  # all gone already
+        elif sig == signal.SIGKILL:
+            process.kill()
+        else:
+            process.terminate()
+
+    def _fail(self, message_id, source, error, reason):
+        get_db().update_download_by_message_id(message_id, status='failed', speed=0, error=error)
+        self.emit_status(message_id, 'failed', error)
+        metrics.record_download_failed(source, reason)
+
+    def _show_converting(self, message_id, size):
+        """The bytes are in; converting and tagging reports no progress."""
+        fields = {'progress': audio_only.CONVERTING, 'speed': 0, 'pending_time': None}
+        if size:
+            fields.update(downloaded_bytes=size, total_bytes=size)
+        row = get_db().update_download_by_message_id(message_id, **fields)
+        if row:
+            self.emit_progress(message_id, row['progress'], row['downloaded_bytes'], row['total_bytes'], 0, None)
+
+    def _finish_audio(self, record, produced, said, source, started):
+        """yt-dlp is done with an audio download: move the file into place, or
+        say why there is none. A cover it couldn't use is not a failure."""
+        message_id = record['message_id']
+        if not produced or not produced.endswith(f".{record['audio']['format']}") or not os.path.isfile(produced):
+            reason = audio_only.failure(said)
+            if reason == audio_only.NO_SOUND:
+                audio_only.discard(record)  # a retry would only find the same
+                get_db().update_download_by_message_id(message_id, progress=0, downloaded_bytes=0)
+            self._fail(message_id, source, reason, 'ytdlp_audio')
+            return
+        for error in said:
+            logger.warning("audio %s was saved, but: %s", message_id, error)
+        name, size = audio_only.finish(record, produced)
+        get_db().update_download_by_message_id(
+            message_id, file=name, status='done', progress=100, speed=0, pending_time=0,
+            downloaded_bytes=size, total_bytes=size, error=None)
+        socketio = get_socketio()
+        if socketio and name != record['file']:
+            socketio.emit('download:renamed', {
+                'id': record['id'], 'message_id': message_id, 'file': name,
+                'subfolder': None, 'file_deleted': False, 'theme': None})
+        # Its size is the song's now, not the stream's it was made from
+        self.emit_progress(message_id, 100, size, size, 0, 0)
+        self.emit_status(message_id, 'done')
+        metrics.record_download_completed(source, size, (datetime.now() - started).total_seconds())
+
     def stop_download(self, message_id: str):
         """Stop a running download"""
         if message_id in self.processes:
-            self.processes[message_id].terminate()
+            self._signal(message_id, signal.SIGTERM)
 
         if message_id in self.download_tasks:
             task = self.download_tasks[message_id]

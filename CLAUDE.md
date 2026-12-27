@@ -107,6 +107,7 @@ Main Thread
 |  |- subtitles.py                  # Subtitle tracks (sidecar + embedded) served as WebVTT
 |  |- seek_previews.py              # The player's seek-bar pictures: made while a video is open, one ffmpeg at a time
 |  |- media_info.py                 # Full ffprobe details of one file, for the player's info (i) panel
+|  |- audio.py                      # Audio-only downloads: settings, yt-dlp arguments, work folder, moving the result in place
 |  |- browser_downloader.py         # Playwright fallback for yt-dlp
 |  '- metrics/__init__.py           # Prometheus counters
 |
@@ -147,6 +148,8 @@ Main Thread
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
 |        |- StatusSettings.tsx      # Settings → Status: is everything working, problems first
+|        |- AudioSettings.tsx       # Settings → Audio: music folder, default format and quality
+|        |- AudioPicker.tsx         # MP3/M4A + quality, shared by Settings → Audio and the add dialog
 |        |- LowDiskSettings.tsx     # Settings → Storage: minimum free space per disk, live state of each
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
 |        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
@@ -186,6 +189,7 @@ Main Thread
 - `vr_projection` (a manual VR projection pick from the web player - 'flat', '180-sbs', '360-mono', ... - shared with the headset feed; NULL = guess from the filename)
 - `subfolder` (the folder of its own a movie was written into - `ABC` for `<dest>/ABC/ABC.mp4` - when its destination has movie folders on; decided when the record is created so a resume lands in the same place; NULL = straight in the destination. `candidate_file_paths()` / `find_file()` look there first, flat as a fallback. See *Movie folders*)
 - `start_at` ("download later": UTC, not before then; see *Download later*), `format_height` (height of the picked yt-dlp format, for when `format_id` is gone by the time it starts)
+- `audio` (only the sound was asked for: `mp3:best`, `m4a:192`, ... - `{format, quality}` in `to_dict()`; NULL = a normal download. Its folder is in `dest_base`. See *Audio-only downloads*)
 - `queue_position` (rank in the download queue while `waiting` *or* `downloading` - running ones keep a rank so a reorder can put a waiting one ahead of them; cleared when it leaves both), `format_id` (the yt-dlp format picked, so a queued or resumed download fetches that quality)
 - `created_at`, `updated_at`
 
@@ -282,7 +286,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 
 ### URL Downloads (yt-dlp)
 - `POST /api/url/check` - Check URL & get available formats; unsupported -> `{supported: false, error, error_info?}` (see *Error explanations*)
-- `POST /api/url/download` - Start download with format selection; optional `start_at` (ISO with offset) schedules it instead
+- `POST /api/url/download` - Start download with format selection; optional `start_at` (ISO with offset) schedules it instead; optional `audio` `{format?, quality?, folder?}` saves only the sound (what is left out comes from Settings → Audio; 400 with the reason for a bad folder). `/api/url/check` answers `audio: {aac, only, size: {mp3, m4a}, folder}`, or null for a link without sound
 - `POST /api/jobs/ytdlp-version` / `POST /api/jobs/ytdlp-upgrade`
 
 ### Per-Source Specs (Mappings)
@@ -487,6 +491,7 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 
 ### Settings
 - `GET/POST /api/settings/cookies` - yt-dlp cookies
+- `GET/PUT /api/settings/audio` - `{folder, is_default, default_folder, problem, format, quality, formats, qualities}`; PUT any of `{folder (null = default), format, quality}`
 - `GET/PUT /api/settings/disk-guard` - low-disk protection: `{enabled, min_free, disks: {mount: bytes|null}}` in, `{enabled, min_free, default_min_free, disks: [{path, readable, total, free, sources, override, min_free, resume_at, low, running, to_come, holding, queue_bytes, queue_unsized}]}` out (`?include_hidden=1` adds secured destinations)
 - `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, prune the file explorer's thumbnail cache, and delete every seek preview (`seek_previews_deleted`/`seek_previews_freed`)
 - `POST /api/jobs/theme-sync` - Movie folders: drop theme.mp3 of deleted movies (and empty folders), queue missing themes (job `theme_sync`, daily by default; see *Movie folders & theme songs*)
@@ -776,6 +781,44 @@ not for torrents, which don't run here.
   download" figure (a corner badge on a phone - the header has no spare width),
   whose panel names the size and the next start. The per-disk forecast there does
   count scheduled downloads. No event of its own: `queue:changed` + `stats`.
+
+## Audio-only downloads
+
+The add dialog's "Audio only" saves a link's sound as MP3 or M4A with cover and
+tags (title, artist, album, date - what yt-dlp knows). `backend/audio.py` owns
+it; the yt-dlp handler runs it. Settings → **Audio** (tab id `audio`) is one
+`audio_settings` setting `{folder, format, quality}`: default `mp3`, `best`,
+`DOWNLOAD_DIR/Music`.
+
+- **The choice lives on the record** (`downloads.audio` + `dest_base`), decided
+  when it is created, so queue, start time, requeue, retry and a restart never
+  read the settings again. `file` is the final name from the start.
+- **One music folder for every source, except a secured one**: its audio goes to
+  that source's own folder, since the music folder is in plain view. A folder
+  picked in the dialog always wins.
+- **The folder** (`folder_problem()`) must be absolute, not the OS's, and
+  writable. A missing one is only created inside `DOWNLOAD_DIR`; elsewhere it is
+  taken for an unmounted disk and the download fails with that reason.
+- **It works in `<folder>/.downlee-audio-<message_id>/`** and moves the result
+  out at the end, so a source file, cover or half-converted song never shows up
+  as music. `prepare()` drops what an interrupted conversion wrote and keeps the
+  downloaded bytes, `finish()` moves (a name taken meanwhile becomes " (2)" and
+  emits `download:renamed`), `discard()` goes with a delete. The disk guard and
+  the renamer look there for its bytes, not at a song of the same name.
+- **Quality**: AAC goes into an M4A as it is, whatever the quality. Otherwise
+  `best` is LAME V0 for MP3 and 256K for M4A.
+- **A failed cover or tag isn't a failure**: yt-dlp exits 1, but success is the
+  `DOWNLEE_AUDIO` line (`--print after_move`) naming a file of the right type.
+  M4A covers need **mutagen** (requirements.txt); without it yt-dlp falls back to
+  ffmpeg, whose cover some players don't show.
+- **Progress** stops at 98.9 while bytes arrive; 99 means ffmpeg is converting,
+  shown as "Converting…" (`isConverting()`, `utils/audio.ts`). Stopping kills
+  yt-dlp's whole process group, or its ffmpeg would go on.
+- **Never a movie**: no movie folder, theme or screenshots, no browser fallback.
+  Jellyfin/Plex are still told.
+- The folder is a configured destination ("Audio") in the explorer sidebar, the
+  disk guard and the duplicate finder, but not under Movies & themes
+  (`configured_destinations(audio=False)`).
 
 ## Download Speed Limits
 

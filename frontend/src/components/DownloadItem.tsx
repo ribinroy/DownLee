@@ -30,6 +30,7 @@ import { useQueueHold, useQueuePlace, useQueueStartAt, useStartQueuedNow } from 
 import type { Download } from '../types';
 import { ROUTES } from '../routes';
 import { formatBytes, formatTime, formatSpeed } from '../utils/format';
+import { isConverting } from '../utils/audio';
 import { formatStartAt, fullStartAt } from '../utils/startAt';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
@@ -260,6 +261,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   const itemRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const progressPercent = download.progress || 0;
+  const converting = isConverting(download);
   // Whether the in-progress byte/percent bar is shown (drives where the label chip goes)
   const showProgressBar = (download.status === 'downloading' || download.status === 'paused' || download.status === 'stopped') && progressPercent > 0;
 
@@ -424,17 +426,19 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   };
 
   // Destination folder + hidden chip, reused wherever the size/bytes are shown
-  const labelChip = (download.dest_folder || download.hidden) ? (
+  // (an audio download that just arrived over the socket has only `dest_base`)
+  const destFolder = download.dest_folder || (download.audio ? download.dest_base : null);
+  const labelChip = (destFolder || download.hidden) ? (
     <span className="flex items-center gap-1.5 min-w-0 max-w-full">
       {download.hidden && (
         <span className="flex items-center gap-1 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded px-1.5 py-0.5 shrink-0" title="Hidden from the default view">
           <EyeOff className="w-3 h-3" />
         </span>
       )}
-      {download.dest_folder && (
-        <span className="flex items-center gap-1 text-xs min-w-0" title={download.dest_folder}>
+      {destFolder && (
+        <span className="flex items-center gap-1 text-xs min-w-0" title={destFolder}>
           <FolderOpen className="w-3 h-3 shrink-0" />
-          <span className="truncate">{download.dest_folder}</span>
+          <span className="truncate">{destFolder}</span>
         </span>
       )}
     </span>
@@ -572,7 +576,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </div>
               )}
               {download.status === 'downloading' && (
-                <span className="text-xs text-cyan-400">{progressPercent.toFixed(1)}%</span>
+                <span className="text-xs text-cyan-400">{converting ? 'Converting…' : `${progressPercent.toFixed(1)}%`}</span>
               )}
             </div>
 
@@ -597,7 +601,8 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               )}
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-400">
-                {download.status === 'downloading' && (
+                {converting && <span className="text-cyan-400">Converting…</span>}
+                {download.status === 'downloading' && !converting && (
                   <>
                     <span>Speed: {formatSpeed(download.speed)}</span>
                     <span>ETA: {formatTime(download.pending_time)}</span>
@@ -619,7 +624,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
             <div className="mb-2">
               <div className="flex justify-between text-xs text-slate-400 mb-1">
                 <span>{formatBytes(download.downloaded_bytes)} / {formatBytes(download.total_bytes)}</span>
-                <span>{formatSpeed(download.speed)}</span>
+                {!converting && <span>{formatSpeed(download.speed)}</span>}
               </div>
               {labelChip && <div className="mb-1">{labelChip}</div>}
               <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
