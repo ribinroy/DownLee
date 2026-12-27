@@ -4,8 +4,9 @@ import * as api from '../api';
 import { qk } from '../api/queryKeys';
 import { renderHookWithClient } from '../test/queryWrapper';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import {
-  useQueue, useQueuePlace, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
+  useQueue, useQueueHold, useQueuePlace, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
   useStopAllDownloads, useResumeAllDownloads,
 } from './useQueue';
 import type { QueueState, StopAllResult } from '../types';
@@ -121,6 +122,25 @@ describe('useStartQueuedNow', () => {
     expect(api.startQueuedNow).toHaveBeenCalledWith('w1');
     expect(client.getQueryData(qk.queue())).toEqual(answer);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['downloads'] });
+  });
+});
+
+describe('a download its disk has no room for', () => {
+  const hold = { kind: 'low' as const, disk: '/mnt/a', message: 'Low disk space on /mnt/a' };
+
+  it('carries the reason; the others have none', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state({ waiting: [{ ...w1, hold }, w2] }));
+    const { result } = renderHookWithClient(() => [useQueueHold('w1'), useQueueHold('w2'), useQueueHold(null)]);
+    await waitFor(() => expect(result.current).toEqual([hold, null, null]));
+  });
+
+  it('a refused "start now" says why', async () => {
+    vi.mocked(api.startQueuedNow).mockRejectedValue(new Error(hold.message));
+    const toasts = captureToasts();
+    const { result } = renderHookWithClient(() => useStartQueuedNow());
+    act(() => { result.current.mutate('w1'); });
+    await waitFor(() => expect(toasts.toasts[0]).toMatchObject({ type: 'error', title: "Can't start it now", message: hold.message }));
+    toasts.stop();
   });
 });
 

@@ -22,6 +22,10 @@ from backend.ytdlp_governor import YtdlpGovernor
 
 logger = logging.getLogger(__name__)
 
+# yt-dlp fetches video and audio apart, as `Title.f137.mp4` + `Title.f140.m4a`,
+# and joins them at the end. The marker belongs to the part, not the title.
+FORMAT_PART = re.compile(r'\.f(?:\d{2,}|(?:hls|dash|http)-\w)[\w-]*(?=\.\w+$)')
+
 
 class YtdlpDownloader:
     # yt-dlp binary path
@@ -463,7 +467,9 @@ class YtdlpDownloader:
                     db.update_download_by_message_id(message_id, file=filename)
 
                 # Check for already downloaded
-                if 'has already been downloaded' in line_str:
+                # (a finished part of a resumed download is not the end of it)
+                part = FORMAT_PART.search(line_str.split(' has already been downloaded')[0])
+                if 'has already been downloaded' in line_str and not part:
                     db.update_download_by_message_id(
                         message_id,
                         status='done',
@@ -604,7 +610,8 @@ class YtdlpDownloader:
             queue_position=position,
             format_id=format_id,
             subfolder=subfolder,
-        ))
+        ), target={'message_id': message_id, 'file': filename, 'downloaded_from': domain, 'url': url,
+                   'subfolder': subfolder, 'total_bytes': filesize or 0})
         from backend.movie_folders import download_event
         download_event(message_id, 'start')
 
@@ -671,7 +678,9 @@ class YtdlpDownloader:
 
         # yt-dlp derives the output name from the title, so the stored filename
         # (already carrying any rename rule) is fed back as the title.
-        filename = download.get('file') or ''
+        # A part's format marker comes off, or it would be named twice and the
+        # bytes on disk never found again.
+        filename = FORMAT_PART.sub('', download.get('file') or '')
         custom_title = filename.rsplit('.', 1)[0] if '.' in filename else (filename or None)
 
         get_db().update_download_by_message_id(

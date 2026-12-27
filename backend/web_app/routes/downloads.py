@@ -44,6 +44,8 @@ class DownloadRoutesMixin:
         # the way out clears it, so it is put back with 'waiting'
         current = db.get_download_by_message_id(message_id) if requeue else None
         rank = current.get('queue_position') if current else None
+        if requeue and (not current or current.get('status') != 'downloading'):
+            return None  # finished or stopped in the meantime: nothing to send back
 
         # Check if it's a yt-dlp download (UUID format) or Telegram (numeric string)
         is_uuid = '-' in message_id
@@ -89,8 +91,17 @@ class DownloadRoutesMixin:
                     self.telegram_downloader.loop
                 )
 
+        if requeue:
+            # It may have finished, or been paused, stopped or deleted by the
+            # user, while it was being stopped - that outcome stands. (Only a
+            # UUID download's own handler writes 'stopped' on the way out.)
+            now = db.get_download_by_message_id(message_id) or {}
+            if (now.get('deleted_at') or now.get('status') in ('done', 'paused')
+                    or (not is_uuid and now.get('status') == 'stopped')):
+                return None
+
         status = 'waiting' if requeue else 'stopped'
-        extra = {'queue_position': rank} if requeue else {}
+        extra = {'queue_position': rank, 'error': None} if requeue else {}
         db.update_download_by_message_id(message_id, status=status, speed=0, **extra)
         self.emit_status(message_id, status)
         return None
@@ -432,7 +443,8 @@ class DownloadRoutesMixin:
         @self.app.route("/api/queue/start-now", methods=["POST"])
         @token_required
         def api_queue_start_now():
-            """Body: {message_id} - start a waiting download now, past the limits."""
+            """Body: {message_id} - start a waiting download now, past the limits
+            (not past the disk guard: 400 with the reason)."""
             message_id = (request.json or {}).get("message_id")
             if not message_id:
                 return jsonify({"error": "message_id is required"}), 400

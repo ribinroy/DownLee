@@ -2,6 +2,8 @@ import { useEffect } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { connectSocket, disconnectSocket, type StatusUpdate } from '../api/socket';
 import { qk } from '../api/queryKeys';
+import { notify } from '../lib/notify';
+import { diskHoldToast } from '../utils/diskGuard';
 import type { Download, DownloadsResponse, QueueState } from '../types';
 
 type DownloadsCache = InfiniteData<DownloadsResponse> | undefined;
@@ -102,6 +104,11 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
           && d.theme?.status === 'done') ? d : { ...d, theme: t.theme }))),
       onStats: (stats) => qc.setQueryData(qk.stats(), stats),
       onQueueChanged: refreshQueue,
+      // One toast per disk; the rows it holds say why themselves
+      onDiskHold: (event) => {
+        notify(diskHoldToast(event));
+        qc.invalidateQueries({ queryKey: ['settings', 'disk-guard'] });
+      },
       onConnect: () => {
         onConnectedChange?.(true);
         qc.invalidateQueries({ queryKey: ['downloads'] });

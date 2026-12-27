@@ -53,6 +53,7 @@ from backend.web_app.routes.speed_limits import SpeedLimitRoutesMixin
 from backend.web_app.routes.folder_options import FolderOptionsRoutesMixin
 from backend.web_app.routes.duplicates import DuplicatesRoutesMixin
 from backend.web_app.routes.media_servers import MediaServersRoutesMixin
+from backend.web_app.routes.disk_guard import DiskGuardRoutesMixin
 
 
 # Python's mimetypes table predates .webmanifest on most distros; without this
@@ -93,6 +94,7 @@ class WebApp(
     DuplicatesRoutesMixin,
     MediaServersRoutesMixin,
     SpeedLimitRoutesMixin,
+    DiskGuardRoutesMixin,
 ):
     def __init__(self, download_tasks, ytdlp_downloader=None, event_loop=None, telegram_downloader=None, vps_downloader=None):
         self.download_tasks = download_tasks
@@ -432,6 +434,7 @@ class WebApp(
         self.register_duplicates_routes()
         self.register_media_servers_routes()
         self.register_speed_limit_routes()
+        self.register_disk_guard_routes()
 
         # Serve frontend
         @self.app.route('/')

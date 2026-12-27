@@ -219,6 +219,17 @@ def _reset_speed_limiter():
 
 
 @pytest.fixture(autouse=True)
+def roomy_disks(monkeypatch):
+    """Every disk has 5 TB free unless a test says otherwise, so nothing
+    depends on how full the machine running the suite is."""
+    from backend import disk_guard
+    disk_guard.reset()
+    monkeypatch.setattr(disk_guard, '_read_space', lambda path: (10 * 1024 ** 4, 5 * 1024 ** 4))
+    yield
+    disk_guard.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_login_limiter():
     """The login limiter is a process-global singleton keyed by IP+username,
     and every test logs in from 127.0.0.1 as admin. Without this reset, one

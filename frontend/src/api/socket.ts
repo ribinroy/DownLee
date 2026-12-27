@@ -1,5 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import type { Download, Stats } from '../types';
+import type { DiskHoldEvent } from './diskGuard';
 
 const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : window.location.origin;
 
@@ -52,6 +53,8 @@ export interface SocketHandlers {
   onStats: (data: Stats) => void;
   /** The download queue changed (limits, order, or who is waiting). */
   onQueueChanged?: () => void;
+  /** A disk went into or out of hold (low-disk protection). */
+  onDiskHold?: (data: DiskHoldEvent) => void;
   onConnect: () => void;
   onDisconnect: () => void;
 }
@@ -88,6 +91,7 @@ export function connectSocket(handlers: SocketHandlers): Socket {
   if (handlers.onTheme) socket.on('download:theme', handlers.onTheme);
   socket.on('stats', handlers.onStats);
   if (handlers.onQueueChanged) socket.on('queue:changed', handlers.onQueueChanged);
+  if (handlers.onDiskHold) socket.on('disk:hold', handlers.onDiskHold);
 
   socket.on('connect_error', (error) => {
     console.error('WebSocket connection error:', error);

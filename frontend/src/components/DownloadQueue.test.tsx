@@ -212,3 +212,15 @@ describe('queue modal - controls', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 });
+
+describe('queue modal - low-disk protection', () => {
+  it('a held row says why it waits', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(busy({
+      waiting: [{ ...w1, hold: { kind: 'low', disk: '/mnt/a', message: 'Low disk space on /mnt/a' } }, w2],
+    }));
+    renderWithClient(<DownloadQueueButton showSecured={false} onStop={() => {}} />);
+    const rows = within(await open()).getAllByRole('listitem');
+    expect(rows[1]).toHaveTextContent('Low disk space on /mnt/a');
+    expect(rows[2]).not.toHaveTextContent('Low disk space');
+  });
+});

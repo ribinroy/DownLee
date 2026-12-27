@@ -76,7 +76,7 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers, speed_limits)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers, speed_limits, disk_guard)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
@@ -95,6 +95,7 @@ Main Thread
 |  |- bandwidth.py                  # Download speed limit: schedule + the token bucket every local download pays into
 |  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
 |  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
+|  |- disk_guard.py                 # Low-disk protection: free-space survey + ledger the queue decides with
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
 |  |- duplicates.py                 # Duplicate finder: staged scan (size, edges, full hash) + checked delete
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
@@ -138,6 +139,7 @@ Main Thread
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
+|        |- LowDiskSettings.tsx     # Settings → Storage: minimum free space per disk, live state of each
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
 |        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
 |        |- SpeedLimitSettings.tsx  # Settings → Speed limits: limit in force, overall limit, schedule rules
@@ -251,10 +253,10 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/delete` - Soft delete
 
 ### Download Queue
-- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, resumable}` (rows carry `hidden`; `resumable` = stopped + paused)
+- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, resumable}` (rows carry `hidden`, waiting ones also `hold` - `{kind: low|size, disk, message, ...}` or null, see *Low-disk protection*; `resumable` = stopped + paused)
 - `PUT /api/queue/limits` - any of `{global, telegram, ytdlp, vps}`; a per-source `null` removes that cap
 - `POST /api/queue/reorder` - `{message_ids}` over running + waiting, first to run first -> `{requeued, errors, ...queue}`
-- `POST /api/queue/start-now` - `{message_id}`, past the limits
+- `POST /api/queue/start-now` - `{message_id}`, past the limits but not past the disk guard (400 with the reason)
 - `POST /api/queue/stop-all` - stop every running and waiting download -> `{stopped, errors, ...queue}`
 - `POST /api/queue/resume-all` - queue every stopped/paused one again (not failed) -> `{queued, ...queue}`
 
@@ -468,6 +470,7 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 
 ### Settings
 - `GET/POST /api/settings/cookies` - yt-dlp cookies
+- `GET/PUT /api/settings/disk-guard` - low-disk protection: `{enabled, min_free, disks: {mount: bytes|null}}` in, `{enabled, min_free, default_min_free, disks: [{path, readable, total, free, sources, override, min_free, resume_at, low, running, to_come, holding}]}` out (`?include_hidden=1` adds secured destinations)
 - `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, and prune the file explorer's thumbnail cache
 - `POST /api/jobs/theme-sync` - Movie folders: drop theme.mp3 of deleted movies (and empty folders), queue missing themes (job `theme_sync`, daily by default; see *Movie folders & theme songs*)
 - `POST /api/jobs/check-files` - Look on disk for every finished download's file/folder (`local_copy_exists`) and set `file_deleted` to match, both ways -> `{checked, present, missing, marked_missing, restored}` (job `check_files`, schedulable)
@@ -542,6 +545,7 @@ so every device sees one shared history.
 - `download:deleted` - Soft delete notification
 - `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
 - `stats` - Updated aggregate stats
+- `disk:hold` - A disk went into or out of hold `{disk, held, low, count, free, min_free}`; one per disk
 - `queue:changed` - Limits, order or the waiting line changed (no payload; the page refetches `/api/queue`)
 
 ## Configuration
@@ -730,6 +734,55 @@ VPS. `backend/bandwidth.py` owns the settings, the schedule and the bucket.
   saves run one at a time as each carries the whole rule list),
   `utils/speedLimits.ts`. Numbers and times save on blur/Enter, not per key press,
   since every save applies to running downloads. A new rule starts switched off.
+
+## Low-disk protection
+
+Settings → **Storage** (tab id `storage`, `components/LowDiskSettings.tsx`).
+`backend/disk_guard.py` knows about disks; `download_queue.py` decides with it.
+One `disk_guard` setting: `{enabled, min_free, disks: {mount point: bytes}}`.
+**On by default, 10 GB per disk**: a full system disk takes PostgreSQL down with
+the downloads, and 10 GB covers the database, logs and one yt-dlp merge while
+not mattering on a media disk. A minimum of 0 leaves a disk unprotected.
+
+- **Look, then lock.** `survey(rows)` does all the disk work *before* the queue
+  lock is taken: destination folder (`movie_folders.destination_base()`, so
+  `dest_base`, watched folders and mappings all count) -> mount point + free
+  space, and the bytes of a partial already there. Each folder is probed on its
+  own thread with a 2s deadline. `Ledger` is the arithmetic that runs under the
+  lock, in the same critical section that hands out the slot: running downloads'
+  remaining bytes are booked on their disk, then `free - booked - need` must
+  stay at or above the minimum. Handlers pass `admit(..., target={...})`, since
+  the record doesn't exist yet when its disk is looked at.
+- **Fails open.** A disk that errors or doesn't answer is not guarded; one stuck
+  probe isn't repeated until it returns.
+- **One filesystem is one disk** however often it is mounted (`_disk_of()`, by
+  `/dev/...`), or its free space would be promised twice.
+- **A full disk skips, it doesn't block**: `pump()` walks past a held download,
+  and a newcomer isn't kept behind one. A small download can therefore pass a
+  big one waiting for room on the same disk.
+- **Unknown size** counts as 1 GB. The running check catches a big one.
+- **While running** (`QueueRunner.tick()`, every 3s): a disk below its minimum
+  is `low`, and `send_back_low()` puts its downloads back to `waiting` through
+  `stop_one_download(requeue=True)` - rank and bytes kept, off the runner's
+  thread. It stays low until minimum + `resume_margin()` (1 GB, or 10% of the
+  minimum if more), so it doesn't flap. A yt-dlp download at 99%+ is joining its
+  streams and is left to finish. `stop_one_download(requeue=True)` doesn't
+  overwrite a download that finished, or that the user paused, meanwhile.
+- **Nothing fights it**: retry/resume go through `admit_existing()`, and the
+  watchdog asks `hold_for_space()` before restarting anything - a dead download
+  on a full disk joins the line instead.
+- **Start now passes the limits, not the disk**: it is refused with the reason,
+  since it would be sent straight back. Lower that disk's minimum to override.
+- **Telling people**: reasons live in memory (`reason_for()`; the next tick
+  rebuilds them after a restart) and reach the row and the queue modal as `hold`
+  on `/api/queue`'s waiting rows. `transitions()` emits `disk:hold` once per
+  disk going into or out of hold -> one toast (`utils/diskGuard.ts`).
+- yt-dlp names a stream's file `Title.f137.mp4`; `resume_download()` strips that
+  marker (`FORMAT_PART`), or a requeued download would restart under a doubled
+  name beside its own partial.
+- Not covered: explorer copies/uploads and theme songs. Nothing is ever deleted.
+- Tests: the autouse `roomy_disks` fixture fakes `_read_space`, so no test
+  depends on the machine's free space.
 
 ## Download Flow
 

@@ -161,7 +161,7 @@ def test_the_queue_runner_survives_a_failing_pump_and_clears_its_wake(monkeypatc
         return 0
 
     wake = FakeWake()
-    monkeypatch.setattr(dq, 'pump', pump)
+    monkeypatch.setattr(dq, 'tick', pump)
     monkeypatch.setattr(dq, '_wake', wake)
     runner = dq.QueueRunner(interval=9)
     assert runner.daemon and runner.name == 'download-queue'

@@ -517,6 +517,18 @@ def test_already_downloaded_finishes_early(dl, db, sock, spawn):
     assert 'm1' not in dl.processes
 
 
+def test_a_finished_part_of_a_resumed_download_is_not_the_end(dl, db, sock, spawn):
+    """Resumed while fetching the audio: the video part is whole already, but
+    the audio and the merge are still to come."""
+    record(db)
+    proc = StubProcess(['[download] /x/clip.f137.mp4 has already been downloaded',
+                        '[download]  50.0% of 10.00MiB at 1.00MiB/s ETA 00:05'])
+    spawn.process = proc
+    run(dl.download('https://x/1', 'm1'))
+    assert len(sock.of('download:progress')) == 1
+    assert proc.returncode == 0 and db.get_download_by_message_id('m1')['status'] == 'done'
+
+
 # --- download(): failure, fallback, cancel ----------------------------------
 
 def test_a_failed_run_falls_back_to_the_browser_and_can_succeed(dl, db, sock, spawn, monkeypatch):
@@ -808,6 +820,14 @@ def test_resume_restarts_from_the_record(dl, db, sock, scheduled):
     # back as the title so the .part is found again, and the format is kept
     assert (args['format_id'], args['custom_title']) == ('22', 'Renamed Clip')
     assert 'm1' in dl.download_tasks
+
+
+def test_resume_takes_the_stream_marker_off_the_name(dl, db, scheduled):
+    # The record is named after the stream being fetched; kept, the marker
+    # would be added twice and the .part never found
+    row = record(db, status='waiting', file='Clip.f137.mp4')
+    assert dl.resume_download(row, LOOP)
+    assert scheduled[0]['args']['custom_title'] == 'Clip'
 
 
 def test_resume_handles_a_file_without_extension(dl, db, scheduled):

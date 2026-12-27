@@ -31,6 +31,7 @@ vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () =>
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
 vi.mock('../components/MediaServersSettings', () => ({ MediaServersSettings: () => <div data-testid="panel-media-servers" /> }));
 vi.mock('../components/SpeedLimitSettings', () => ({ SpeedLimitSettings: () => <div data-testid="panel-speed" /> }));
+vi.mock('../components/LowDiskSettings', () => ({ LowDiskSettings: () => <div data-testid="panel-low-disk" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
 vi.mock('../components/DuplicateFinder', () => ({ DuplicateFinder: () => <div data-testid="panel-storage" /> }));
@@ -114,6 +115,7 @@ describe('SettingsPage - tab routing', () => {
     expectTab('Media servers', 'media-servers', 'panel-media-servers');
     expectTab('Network', 'network', 'panel-network');
     expectTab('Storage', 'storage', 'panel-storage');
+    expect(screen.getByTestId('panel-low-disk')).toBeInTheDocument();
     expectTab('Speed limits', 'speed', 'panel-speed');
     fireEvent.click(nav().getByRole('button', { name: /^Cookies/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/settings/cookies');

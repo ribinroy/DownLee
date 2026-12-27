@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import ReactTimeAgo from 'react-time-ago';
 import { useNavigate } from 'react-router-dom';
-import { useQueuePlace, useStartQueuedNow } from '../hooks/useQueue';
+import { useQueueHold, useQueuePlace, useStartQueuedNow } from '../hooks/useQueue';
 import type { Download } from '../types';
 import { ROUTES } from '../routes';
 import { formatBytes, formatTime, formatSpeed } from '../utils/format';
@@ -255,6 +255,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   const isVps = download.downloaded_from === 'vps';
   const navigate = useNavigate();
   const queuePlace = useQueuePlace(download.status === 'waiting' ? download.message_id : null);
+  const hold = useQueueHold(download.status === 'waiting' ? download.message_id : null);
   const startNowMut = useStartQueuedNow();
 
   // Icon/tooltip only - what the button actually does is decided by the server's
@@ -540,6 +541,11 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 {download.file}
               </h3>
             </div>
+
+            {/* Waiting for room on its disk (low-disk protection) */}
+            {hold && (
+              <p className="mb-1.5 text-xs text-amber-300 break-words">{hold.message}</p>
+            )}
 
             {/* Mobile: show status badge inline */}
             <div className="flex items-center gap-2 sm:hidden mb-2">

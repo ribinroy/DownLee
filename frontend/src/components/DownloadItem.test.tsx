@@ -429,3 +429,14 @@ describe('DownloadItem - thumbnails', () => {
     expect(previewImgs()).toHaveLength(0);
   });
 });
+
+describe('DownloadItem - low-disk protection', () => {
+  it('a waiting download held by its disk shows the reason', async () => {
+    const row = makeDownload({ status: 'waiting', message_id: 'w1' });
+    vi.mocked(api.fetchQueue).mockResolvedValue(makeQueueState({
+      waiting: [{ ...row, hold: { kind: 'size', disk: '/mnt/a', message: 'Not enough room on /mnt/a' } }],
+    }));
+    renderItem(row);
+    expect(await screen.findByText('Not enough room on /mnt/a')).toBeInTheDocument();
+  });
+});

@@ -25,6 +25,7 @@ import { VrSettings } from '../components/VrSettings';
 import { MediaServersSettings } from '../components/MediaServersSettings';
 import { FolderSettings } from '../components/FolderSettings';
 import { DuplicateFinder } from '../components/DuplicateFinder';
+import { LowDiskSettings } from '../components/LowDiskSettings';
 import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
@@ -207,8 +208,8 @@ export function SettingsPage() {
     { id: 'media-servers', label: 'Media servers', description: 'Refresh Jellyfin & Plex', icon: Tv, show: true },
     { id: 'jobs', label: 'Jobs', description: 'Maintenance & tools', icon: Wrench, show: true },
     { id: 'network', label: 'Network', description: 'Speed test to this device', icon: Gauge, show: true },
-    { id: 'storage', label: 'Storage', description: 'Duplicate files', icon: HardDrive, show: true },
     { id: 'speed', label: 'Speed limits', description: 'Download speed & schedule', icon: Timer, show: true },
+    { id: 'storage', label: 'Storage', description: 'Free space & duplicate files', icon: HardDrive, show: true },
     { id: VISIBILITY_TAB, label: 'Visibility', description: 'Tabs hidden until unlocked', icon: EyeOff, show: true },
   ];
   // Locked and the hidden list not in yet: show no tab at all rather than
@@ -406,10 +407,15 @@ export function SettingsPage() {
 
         {shownTab === 'network' && <SpeedTestSettings />}
         {shownTab === 'speed' && <SpeedLimitSettings />}
+        {shownTab === 'storage' && (
+          <div className="space-y-8">
+            <LowDiskSettings />
+            <DuplicateFinder />
+          </div>
+        )}
 
         {shownTab === 'vr' && <VrSettings />}
 
-        {shownTab === 'storage' && <DuplicateFinder />}
         {shownTab === 'media-servers' && <MediaServersSettings />}
 
         {shownTab === VISIBILITY_TAB && (

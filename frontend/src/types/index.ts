@@ -45,6 +45,16 @@ export interface Download {
   hidden?: boolean;  // Computed: source/watchfolder is secured
   dest_folder?: string | null;  // Computed: configured destination folder
   queue_position?: number | null;  // Place in the download queue while waiting
+  /** /api/queue only: why this waiting download is held back by its disk. */
+  hold?: DiskHold | null;
+}
+
+/** A waiting download its disk has no room for (backend/disk_guard.py). */
+export interface DiskHold {
+  /** `low`: the disk is below its minimum; `size`: this one doesn't fit. */
+  kind: 'low' | 'size';
+  disk: string;
+  message: string;
 }
 
 /** Which handler a download belongs to, as the download queue counts them. */
