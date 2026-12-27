@@ -122,6 +122,7 @@ Main Thread
 |        |- Layout.tsx              # Header, shared downloads state, secured toggle
 |        |- DownloadItem.tsx        # Download list item (progress, thumbnails, actions)
 |        |- AddUrlModal.tsx         # URL download dialog (formats + magnet handoff)
+|        |- GlobalAdd.tsx           # Mounted by Layout: floating + / queue / VPS buttons, Ctrl+V a link, drop a .torrent - on every page
 |        |- SourcesSettings.tsx     # Per-source specs (folder/quality/hidden)
 |        |- VpsSettings.tsx         # SSH connection, torrent client, watched folders
 |        |- FolderBrowser.tsx       # Reusable remote/local folder picker
@@ -645,8 +646,8 @@ owns all of it.
   `resume_all()` puts stopped + paused downloads back in the line, oldest first,
   rather than resuming them directly: resume-all on twenty must not start
   twenty. Failed ones are left to their own retry - a failure has a reason.
-- UI: `components/DownloadQueue.tsx` - a floating button stacked above the VPS
-  and + buttons showing `running/total`, also shown (as a pause icon with a
+- UI: `components/DownloadQueue.tsx` - a floating button (on every page, via
+  `GlobalAdd`) stacked above the VPS and + buttons showing `running/total`, also shown (as a pause icon with a
   count) while anything is stopped, so resume-all stays reachable after
   stop-all. It opens a modal (bottom sheet on a phone): Stop all (with an
   inline confirm) / Resume all, an "At once" stepper, per-source caps behind
@@ -683,7 +684,7 @@ owns all of it.
 
 ### Magnet Links (Transmission / qBittorrent)
 1. AddUrlModal detects `magnet:` input -> user picks the target client -> `POST /api/torrent/add` (`{magnet, client, download_dir?}`)
-1b. A `.torrent` file reaches the same panel two ways: the modal's upload button, or **dropping the file anywhere on the downloads page** (window-level drag listeners in `DownloadsPage`, with a depth-counted overlay; non-`.torrent` drops flash a rejection instead of letting the browser navigate to the file). **Multiple files at once** are taken: every `.torrent` in the drop is collected (and the upload button is `multiple`), handed to the modal as `initialFiles` — keyed on the array, so a second drop onto an open modal replaces the batch — and posted to `POST /api/torrent/add-file` (multipart) **serially**, one file per request. Each add is an upload plus a client round-trip, and firing ten at a seedbox WebUI at once is a good way to get some rejected. Each file gets its own row (sending / sent / already added / error) and a failure never abandons the rest of the batch; pressing send again retries only the failed ones. A `batchRunning` flag backs the disabled state because the mutation's `isPending` goes false *between* files, which would otherwise re-enable the button mid-batch and allow a parallel run.
+1b. A `.torrent` file reaches the same panel two ways: the modal's upload button, or **dropping the file anywhere in the app** (window-level drag listeners in `components/GlobalAdd.tsx`, mounted once by `Layout`, with a depth-counted overlay; non-`.torrent` drops flash a rejection instead of letting the browser navigate to the file). **Adding a download works on every page**: `GlobalAdd` also owns the floating + (and the queue and VPS buttons stacked above it - the VPS one hidden on the VPS page itself), the add dialog's state, and paste-a-link (Ctrl+V outside an input/textarea/select opens the dialog with the text). Two escape hatches keep it from fighting a page: an element that takes file drops itself carries `data-own-drop` (`OWN_DROP_ATTR`; the explorer's upload area while writable) and drags/drops over it are left alone - the overlay steps aside there; and a page that uses Ctrl+V itself cancels the keydown (the explorer's file clipboard does), which stops the browser firing the paste event, and a paste already `defaultPrevented` is ignored. **Multiple files at once** are taken: every `.torrent` in the drop is collected (and the upload button is `multiple`), handed to the modal as `initialFiles` — keyed on the array, so a second drop onto an open modal replaces the batch — and posted to `POST /api/torrent/add-file` (multipart) **serially**, one file per request. Each add is an upload plus a client round-trip, and firing ten at a seedbox WebUI at once is a good way to get some rejected. Each file gets its own row (sending / sent / already added / error) and a failure never abandons the rest of the batch; pressing send again retries only the failed ones. A `batchRunning` flag backs the disabled state because the mutation's `isPending` goes false *between* files, which would otherwise re-enable the button mid-batch and allow a parallel run.
 2. Backend dispatches via `torrent_add_magnet(client, ...)` (Transmission RPC or qBittorrent WebUI) with optional `download-dir` (e.g. a watched folder, so autoSync fetches the result)
 3. No local download record is created — the torrent lives on the VPS
 4. **Telegram-sourced magnets**: a magnet link posted in a monitored channel is detected in `telegram_handler._handle_new_file()` and handed off to the client resolved by **`torrent_client_for_chat(event.chat_id)`** — the channel's own `torrent_client` (stored per-channel in the `telegram_channels` settings JSON, set via `PATCH /api/settings/telegram/channels/<id>`) if set, else the global **`telegram_default`** fallback (`get_telegram_default()`); if neither is set the bot replies that no client is configured. Routed via `torrent_telegram_dirs(client)` to `<base>/telegram/downloads` (temp in `<base>/telegram/progress`), where `<base>` is the client's configured `download_dir` (or, if blank, a sibling of the client's own default download dir), auto-started, and the bot replies with the torrent name. The per-torrent temp dir is applied right before the add. A background task (`_track_torrent_progress`, given the client) polls the client (`torrent_get()`) every 15s and live-edits that reply (`` `name` download progress: xx% ``) until the torrent completes, errors, or is removed (capped at ~12h). On completion the message becomes a `Reply "download" to this message to download it to DownLee` prompt and the (chat_id, msg_id)→{candidates,...} is recorded in `_pending_downlee`. Replying "download" to that prompt (`_maybe_handle_downlee_reply`, checked at the top of `_handle_new_file`) starts `vps_downloader.start_download()` to pull the completed files VPS→DownLee. On completion the tracker also issues `torrent_set_location()` (move) to force files out of the temp dir, and the DownLee trigger resolves the real remote path over SFTP (`_resolve_existing_remote` tries the final dir then the temp dir) so it works whether or not the client moved the files. The torrent's live name is used, since a magnet's name is a placeholder until metadata arrives. (Replies are used rather than reactions — reaction updates aren't reliably delivered, esp. to bot accounts.) After starting, `_track_downlee_progress` polls the transfer's DB record and live-edits the same Telegram message with `xx%` until done/failed.
@@ -982,7 +983,11 @@ reloads or rewinds. The browser's native controls are never shown.
 - **The overlay carries what the native controls used to**: play/pause, seek,
   mute + volume (hover/focus reveals the slider on small screens), a playback
   speed select (`PLAYBACK_RATES`), the headset button and fullscreen. Keys:
-  space/K play, ←/→ ±5s, M mute, F fullscreen. The chosen subtitle track is
+  space/K play, ←/→ ±5s, M mute, F fullscreen. **In a video the arrows are
+  the player's**: the explorer preview (`FilePreviewModal`) pages to the
+  previous/next file on ←/→ only for non-video files - otherwise one key
+  press would both seek and throw the playback away; its on-screen chevrons
+  still page. The chosen subtitle track is
   always `hidden` (firing `cuechange`, never painted) and drawn on the
   renderer's subtitle plane.
 - **Gestures on the picture** (`utils/playerGestures.ts` holds the decisions,

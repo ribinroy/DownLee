@@ -18,6 +18,10 @@ vi.mock('../api', () => ({
 }));
 vi.mock('../api/socket', () => ({ connectSocket: vi.fn(), disconnectSocket: vi.fn() }));
 vi.mock('../lib/pwa', () => ({ applyUpdate: vi.fn() }));
+vi.mock('./GlobalAdd', () => ({
+  GlobalAdd: ({ showSecured, vpsReady }: { showSecured: boolean; vpsReady: boolean }) =>
+    <div data-testid="global-add" data-secured={String(showSecured)} data-vps={String(vpsReady)} />,
+}));
 
 type Handlers = Parameters<typeof socket.connectSocket>[0];
 const handlers = () => vi.mocked(socket.connectSocket).mock.calls.at(-1)![0] as Handlers;
@@ -37,7 +41,7 @@ function Probe() {
         ctx.loading ? 'loading' : 'ready', ctx.loadingMore ? 'more' : '', ctx.hasMore ? 'hasMore' : '',
         ctx.error ?? '', `total=${ctx.totalResults}`, `search=${ctx.debouncedSearch}`, `secured=${ctx.showSecured}`,
         `vps=${ctx.vpsReady}`, `authors=${ctx.authors.join('|')}`, `sort=${ctx.sortBy}:${ctx.sortOrder}`,
-        `filter=${ctx.filter}`, `author=${ctx.selectedAuthor}`, `add=${ctx.addUrlOpen}:${ctx.pastedUrl ?? ''}`,
+        `filter=${ctx.filter}`, `author=${ctx.selectedAuthor}`,
       ].join(' ')}</output>
       <input aria-label="search" value={ctx.search} onChange={e => ctx.setSearch(e.target.value)} />
       <button onClick={ctx.loadMore}>loadMore</button>
@@ -47,7 +51,6 @@ function Probe() {
       <button onClick={() => ctx.onResume('m1')}>resume</button>
       <button onClick={() => ctx.onDelete('m1', true)}>delete</button>
       <button onClick={() => { ctx.setSortBy('file'); ctx.setSortOrder('asc'); ctx.setFilter('on_disk'); ctx.setSelectedAuthor('bob'); }}>sort</button>
-      <button onClick={() => { ctx.setAddUrlOpen(true); ctx.setPastedUrl('https://x'); }}>open</button>
       <button onClick={ctx.refreshDownloads}>refresh</button>
     </div>
   );
@@ -340,9 +343,11 @@ describe('Layout - the outlet context', () => {
     } finally { captured.stop(); }
   });
 
-  it('holds the add-URL dialog state for the page', async () => {
-    renderLayout();
-    fireEvent.click(screen.getByText('open'));
-    expect(screen.getByTestId('state')).toHaveTextContent('add=true:https://x');
+  it('mounts the add-a-download controls on every page, with the secured and VPS flags', async () => {
+    vi.mocked(api.fetchVpsConfig).mockResolvedValue({ configured: true, host: 'h', port: 22, username: 'u', remote_path: '', has_password: true });
+    vi.mocked(api.fetchVpsFolders).mockResolvedValue([{ id: 1, path: '/d', active: true } as never]);
+    renderLayout('/settings');
+    expect(screen.getByTestId('global-add')).toHaveAttribute('data-secured', 'false');
+    await waitFor(() => expect(screen.getByTestId('global-add')).toHaveAttribute('data-vps', 'true'));
   });
 });

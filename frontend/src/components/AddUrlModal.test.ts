@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { isMagnetLink, magnetName } from './AddUrlModal';
-import { isTorrentFile } from '../pages/DownloadsPage';
+import { isTorrentFile } from './GlobalAdd';
 
 describe('isMagnetLink', () => {
   it('matches regardless of case and surrounding space', () => {

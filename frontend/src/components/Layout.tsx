@@ -5,6 +5,7 @@ import { formatBytes, formatSpeed, formatTime } from '../utils/format';
 import { toDownloadBytes, toDownloadDetail, etaDetail } from '../utils/queueStats';
 import { type SortBy, type SortOrder, type DownloadFilter } from '../api';
 import { ToastContainer } from './Toast';
+import { GlobalAdd } from './GlobalAdd';
 import { useToast } from '../lib/notify';
 import { ROUTES } from '../routes';
 import type { Download as DownloadType, Stats } from '../types';
@@ -46,10 +47,6 @@ export interface LayoutContext {
   onPause: (messageId: string) => Promise<void>;
   onResume: (messageId: string) => Promise<void>;
   onDelete: (messageId: string, deleteFile?: boolean) => Promise<void>;
-  addUrlOpen: boolean;
-  setAddUrlOpen: (open: boolean) => void;
-  pastedUrl: string | null;
-  setPastedUrl: (url: string | null) => void;
   showSecured: boolean;
   refreshDownloads: () => void;
   vpsReady: boolean;
@@ -92,10 +89,6 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
       document.removeEventListener('keydown', onKey);
     };
   }, [menuOpen]);
-
-  // Add URL modal
-  const [addUrlOpen, setAddUrlOpen] = useState(false);
-  const [pastedUrl, setPastedUrl] = useState<string | null>(null);
 
   // A newer build has been installed by the service worker and is waiting.
   const [updateReady, setUpdateReady] = useState(false);
@@ -211,7 +204,6 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     authors, selectedAuthor, setSelectedAuthor,
     filter, setFilter,
     loadMore, onRetry, onStop, onPause, onResume, onDelete,
-    addUrlOpen, setAddUrlOpen, pastedUrl, setPastedUrl,
     showSecured, refreshDownloads: () => { downloadsQuery.refetch(); },
     vpsReady,
   };
@@ -384,6 +376,10 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
       <div className="pt-14 sm:pt-16">
         <Outlet context={context} />
       </div>
+
+      {/* Adding a download works from every page: the floating + / queue /
+          VPS buttons, Ctrl+V of a link and dropping a .torrent. */}
+      <GlobalAdd showSecured={showSecured} vpsReady={vpsReady} onStop={onStop} />
 
       {/* New version installed - applied on the user's say-so, so a download
           being watched isn't interrupted by a surprise reload. */}

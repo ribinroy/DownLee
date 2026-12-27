@@ -25,6 +25,7 @@ import {
 } from '../api/files';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatBytes } from '../utils/format';
+import { OWN_DROP_ATTR } from '../components/GlobalAdd';
 
 const PREFS_KEY = 'explorer_prefs';
 // Matches the bar's duration-200 transition (plus the list padding's).
@@ -540,6 +541,9 @@ export function ExplorerPage() {
       } else if (mod && e.key.toLowerCase() === 'x' && selectedEntries.length) {
         setClipboard({ paths: selectedEntries.map(s => s.path), move: true });
       } else if (mod && e.key.toLowerCase() === 'v' && clipboard) {
+        // Cancelling the keydown keeps the browser from firing a paste
+        // event, which the app-wide paste-a-link handler would act on too.
+        e.preventDefault();
         runPaste();
       } else if (e.key === 'Backspace' && listing.data?.parent) {
         e.preventDefault();
@@ -609,6 +613,7 @@ export function ExplorerPage() {
 
         <div
           className={`flex-1 min-w-0 min-h-0 flex flex-col rounded-xl transition-colors ${dragging ? 'ring-2 ring-cyan-500 ring-offset-2 ring-offset-slate-900' : ''}`}
+          {...(writable ? { [OWN_DROP_ATTR]: '' } : {})}
           onDragOver={e => { if (writable) { e.preventDefault(); setDragging(true); } }}
           onDragLeave={() => setDragging(false)}
           onDrop={e => {
