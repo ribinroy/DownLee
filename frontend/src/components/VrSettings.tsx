@@ -1,5 +1,7 @@
-import { useState } from 'react';
-import { Check, Copy, Glasses, KeyRound, Loader2, Power, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { QRCodeSVG } from 'qrcode.react';
+import { Check, Copy, Glasses, KeyRound, Loader2, Power, QrCode, RefreshCw, X } from 'lucide-react';
 import { useVrSettings, useRegenerateVrKey, useDisableVrKey, useSetVrIncludeSecured } from '../hooks/useMisc';
 import { useErrorToast, notify } from '../lib/notify';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -123,6 +125,7 @@ export function VrSettings() {
 
 function UrlRow({ label, hint, url }: { label: string; hint: string; url: string }) {
   const [copied, setCopied] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(url);
@@ -147,7 +150,55 @@ function UrlRow({ label, hint, url }: { label: string; hint: string; url: string
         >
           {copied ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
         </button>
+        <button
+          onClick={() => setQrOpen(true)}
+          className="p-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-slate-200 transition-colors shrink-0"
+          title="Show QR code"
+          aria-label={`Show QR code for ${label}`}
+        >
+          <QrCode className="w-4 h-4" />
+        </button>
       </div>
+      {qrOpen && <QrDialog label={label} url={url} onClose={() => setQrOpen(false)} />}
     </div>
+  );
+}
+
+/** The URL as a QR code, drawn here in the page: the URL holds the key, so no online service may see it. */
+function QrDialog({ label, url, onClose }: { label: string; url: string; onClose: () => void }) {
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    return () => before?.focus();
+  }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return createPortal(
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[110] p-4" onClick={onClose}>
+      <div
+        role="dialog" aria-modal="true" aria-label={`QR code for ${label}`}
+        onClick={e => e.stopPropagation()}
+        className="bg-slate-800 rounded-xl w-full max-w-sm max-h-full overflow-y-auto border border-slate-700 shadow-xl p-4 sm:p-6"
+      >
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <h3 className="text-base sm:text-lg font-semibold text-white">{label}</h3>
+          <button
+            ref={closeRef} type="button" onClick={onClose} title="Close" aria-label="Close"
+            className="p-2 -m-2 rounded-lg text-slate-400 hover:text-white transition-colors"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        {/* Dark on white with a quiet zone, whatever the theme: scanners need both */}
+        <QRCodeSVG value={url} size={320} marginSize={4} title={`QR code for ${label}`} className="w-full h-auto rounded-lg" />
+        <p className="mt-3 text-xs text-cyan-300 font-mono break-all select-all">{url}</p>
+        <p className="mt-2 text-xs text-slate-400">Anyone who scans this can browse and stream the library.</p>
+      </div>
+    </div>,
+    document.body,
   );
 }

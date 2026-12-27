@@ -98,6 +98,28 @@ describe('VrSettings', () => {
     capture.stop();
   });
 
+  it('shows each URL as a QR code of its own, and Escape or Close takes it away', async () => {
+    vi.mocked(vr.fetchVrSettings).mockResolvedValue(on);
+    renderWithClient(<VrSettings />);
+    const code = async (label: string) => {
+      fireEvent.click(await screen.findByRole('button', { name: `Show QR code for ${label}` }));
+      return screen.getByRole('dialog', { name: `QR code for ${label}` });
+    };
+    const drawn = (box: HTMLElement) => Array.from(box.querySelectorAll('svg path')).map(p => p.getAttribute('d')).join();
+
+    const here = await code('HereSphere');
+    expect(within(here).getByText(on.urls!.heresphere)).toBeInTheDocument();
+    const first = drawn(here);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    const deo = await code('DeoVR');
+    expect(within(deo).getByText(on.urls!.deovr)).toBeInTheDocument();
+    expect(drawn(deo)).not.toBe(first);
+    fireEvent.click(within(deo).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
   it('a failed load is a toast, not a row', async () => {
     vi.mocked(vr.fetchVrSettings).mockRejectedValue(new Error('boom'));
     const capture = captureToasts();

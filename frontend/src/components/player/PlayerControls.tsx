@@ -1,7 +1,7 @@
 import { useRef, useState, type ReactNode } from 'react';
 import {
   Captions, ChevronLeft, ChevronRight, Gauge, Glasses, Globe, Info, Loader2, Maximize, Minimize, Pause, Play,
-  RotateCcw, RotateCw, Volume1, Volume2, VolumeX, X,
+  Rotate3d, RotateCcw, RotateCw, Volume1, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { SeekBar } from './SeekBar';
 import { PlayerMenu, type MenuOption } from './PlayerMenu';
@@ -19,6 +19,8 @@ export type PlayerMenuId = 'speed' | 'subtitles' | 'view';
 export interface PlayerPage { title: string; onClick: () => void }
 /** The renderer's headset session: only there when the browser has one to offer. */
 export interface XrControl { active: boolean; toggle: () => void }
+/** The view following the device's motion: only there for a VR video, on a device with a sensor. */
+export interface GyroControl { active: boolean; toggle: () => void }
 
 export interface PlayerControlsProps {
   video: HTMLVideoElement;
@@ -43,6 +45,7 @@ export interface PlayerControlsProps {
   onProjection: (p: Projection) => void;
   onInfo?: () => void;
   xr: XrControl | null;
+  gyro: GyroControl | null;
   fullscreen: boolean;
   onToggleFullscreen?: () => void;
   aspect?: number;
@@ -167,6 +170,16 @@ export function PlayerControls(p: PlayerControlsProps) {
           {p.title && <h3 className="text-sm sm:text-base font-medium truncate" title={p.title}>{p.title}</h3>}
           {p.detail && <p className="text-xs text-slate-300 truncate">{p.detail}</p>}
         </div>
+        {/* Up here because the bottom row is full on a phone, the very place this is for */}
+        {p.gyro && (
+          <button
+            type="button" onClick={() => { p.gyro!.toggle(); onWake(); }} aria-pressed={p.gyro.active}
+            className={`${PLAYER_BUTTON} ${p.gyro.active ? 'text-cyan-300 bg-white/15' : ''}`}
+            title="Look around by moving the device" aria-label="Look around by moving the device"
+          >
+            <Rotate3d className="w-5 h-5" />
+          </button>
+        )}
         {p.extraControls}
         {p.onClose && (
           <button type="button" onClick={p.onClose} className={PLAYER_BUTTON} title="Close" aria-label="Close">

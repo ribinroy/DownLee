@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
 import { Loader2 } from 'lucide-react';
-import { PlayerControls, type PlayerMenuId, type PlayerPage, type XrControl } from './player/PlayerControls';
+import { PlayerControls, type PlayerMenuId, type PlayerPage, type GyroControl, type XrControl } from './player/PlayerControls';
 import { VideoInfoPanel } from './VideoInfoPanel';
 import { useIdleControls } from '../hooks/useVideoState';
 import { useSeekPreviews } from '../hooks/useSeekPreviews';
@@ -67,6 +67,7 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ti
   const [menu, setMenu] = useState<PlayerMenuId | null>(null);
   const [held, setHeld] = useState(false);
   const [xr, setXr] = useState<XrControl | null>(null);
+  const [gyro, setGyro] = useState<GyroControl | null>(null);
   // The previews wait for the first frame, so making them never delays it -
   // and a file the browser can't play gets none.
   const [started, setStarted] = useState(false);
@@ -232,7 +233,7 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ti
           >
             <VRVideoPlayer
               video={video} projection={projection} fisheyeFov={fisheyeFov(name)} subtitle={cue}
-              raiseSubtitle={visible} onTap={toggle} onXr={setXr}
+              raiseSubtitle={visible} onTap={toggle} onXr={setXr} onGyro={setGyro}
             />
           </Suspense>
           <PlayerControls
@@ -242,7 +243,7 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ti
             tracks={tracks} trackId={trackId} onTrack={setTrackId}
             projection={projection} detected={detected} onProjection={pickProjection}
             onInfo={subtitles ? () => setInfoOpen(true) : undefined}
-            xr={xr} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined}
+            xr={xr} gyro={gyro} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined}
             aspect={aspect} previews={previews}
           />
         </>
