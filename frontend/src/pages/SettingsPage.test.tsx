@@ -31,6 +31,7 @@ vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () =>
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
+vi.mock('../components/DuplicateFinder', () => ({ DuplicateFinder: () => <div data-testid="panel-storage" /> }));
 vi.mock('../components/SessionsSettings', () => ({
   SessionsSettings: ({ onSignedOut }: { onSignedOut: () => void }) => <button data-testid="panel-sessions" onClick={onSignedOut}>sign out everywhere</button>,
 }));
@@ -109,6 +110,7 @@ describe('SettingsPage - tab routing', () => {
     expectTab('Users', 'users', 'panel-users');
     expectTab('VR headset', 'vr', 'panel-vr');
     expectTab('Network', 'network', 'panel-network');
+    expectTab('Storage', 'storage', 'panel-storage');
     fireEvent.click(nav().getByRole('button', { name: /^Cookies/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/settings/cookies');
     expect(await screen.findByRole('button', { name: 'Save Cookies' })).toBeInTheDocument();
@@ -329,7 +331,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(12);
+    expect(switches).toHaveLength(13);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -337,7 +339,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network']);
+      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', 'storage']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });
