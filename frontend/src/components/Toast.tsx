@@ -11,6 +11,8 @@ export interface ToastData {
   duration?: number;
   /** Clicking the toast's body runs this (and dismisses it) - e.g. open details. */
   onClick?: () => void;
+  /** A button under the message, for the thing that would fix it. */
+  action?: { label: string; onClick: () => void };
 }
 
 interface ToastProps {
@@ -72,7 +74,15 @@ function Toast({ toast, onDismiss }: ToastProps) {
       >
         <p className={`font-semibold text-sm ${titleColors[toast.type]}`}>{toast.title}</p>
         {toast.message && (
-          <p className="text-slate-300 text-sm mt-1 line-clamp-2">{toast.message}</p>
+          <p className={`text-slate-300 text-sm mt-1 ${toast.action ? 'line-clamp-4' : 'line-clamp-2'}`}>{toast.message}</p>
+        )}
+        {toast.action && (
+          <button
+            onClick={(e) => { e.stopPropagation(); toast.action?.onClick(); handleDismiss(); }}
+            className="mt-2 rounded-lg bg-cyan-500/20 px-3 py-1.5 text-sm font-medium text-cyan-300 transition-colors hover:bg-cyan-500/30"
+          >
+            {toast.action.label}
+          </button>
         )}
       </div>
       <button
@@ -95,7 +105,7 @@ interface ToastContainerProps {
 // result - the queue modal's stop/resume all, for one.
 export function ToastContainer({ toasts, onDismiss }: ToastContainerProps) {
   return (
-    <div className="fixed bottom-6 right-6 z-[130] flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <div className="fixed bottom-6 right-6 z-[130] flex flex-col gap-2 max-w-sm w-[calc(100%-3rem)] pointer-events-none">
       {toasts.map((toast) => (
         <div key={toast.id} className="pointer-events-auto">
           <Toast toast={toast} onDismiss={onDismiss} />

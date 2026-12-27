@@ -262,7 +262,7 @@ def test_an_orphan_the_handler_declines_is_retried_then_marked_failed(db, link, 
     row = db.get_download_by_message_id('id-tg')
     assert row['status'] == 'failed' and 'restart' in row['error']
     assert row['speed'] == 0 and row['pending_time'] is None
-    assert emitted == [('download:status', {'message_id': 'id-tg', 'status': 'failed'})]
+    assert emitted == [('download:status', {'message_id': 'id-tg', 'status': 'failed', 'error': row['error']})]
     assert w._orphans == []
     w.tick(now=1060)
     assert len(resumes.calls) == 3

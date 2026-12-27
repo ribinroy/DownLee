@@ -546,17 +546,21 @@ def _start(download):
     a message fetch). If the handler refuses, fail it honestly rather than
     leaving a 'downloading' row with nothing behind it."""
     def run():
-        from backend.resume import resume_download
+        from backend.resume import resume_download, restart_failure
         try:
             ok = resume_download(download, count_retry=False)
         except Exception as e:  # noqa: BLE001 - logged and recorded below
             logger.warning("queued download %s failed to start: %s", download.get('message_id'), e)
             ok = False
         if not ok:
+            error = "Couldn't start this download from the queue"
+            why = restart_failure(download)
+            if why:
+                error = f"{error}: {why}"
             get_db().update_download_by_message_id(
                 download['message_id'], status='failed', speed=0,
-                error="Couldn't start this download from the queue")
-            _emit_status(download['message_id'], 'failed')
+                error=error)
+            _emit_status(download['message_id'], 'failed', error, download.get('downloaded_from'))
         _notify()
 
     _run_in_background(run)
@@ -686,12 +690,12 @@ class QueueRunner(threading.Thread):
 
 # --- notifications -----------------------------------------------------------
 
-def _emit_status(message_id, status):
+def _emit_status(message_id, status, error=None, source=None):
     from backend.web_app import get_web_app
     web = get_web_app()
     if web:
         try:
-            web.emit_status(message_id, status)
+            web.emit_status(message_id, status, error, source)
         except Exception:  # noqa: BLE001 - a dropped event is resynced on reconnect
             pass
 

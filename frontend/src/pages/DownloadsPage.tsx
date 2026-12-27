@@ -13,7 +13,7 @@ export function DownloadsPage() {
     sortBy, setSortBy, sortOrder, setSortOrder,
     authors, selectedAuthor, setSelectedAuthor,
     filter, setFilter,
-    loadMore, onRetry, onStop, onPause, onResume, onDelete, downloadsScroll,
+    loadMore, onRetry, onStop, onPause, onResume, onDelete, showSecured, downloadsScroll,
   } = useLayoutContext();
   useErrorToast(error, "Couldn't load downloads");
 
@@ -221,6 +221,7 @@ export function DownloadsPage() {
                 onPause={onPause}
                 onResume={onResume}
                 onDelete={onDelete}
+                showSecured={showSecured}
               />
             ))}
             {loadingMore && (

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, HardDrive, Magnet, AlertCircle } from 'lucide-react';
 import { ROUTES } from '../routes';
 import { AddUrlModal } from './AddUrlModal';
+import { onAddUrl } from '../lib/addUrl';
 import { DownloadQueueButton } from './DownloadQueue';
 
 export const isTorrentFile = (f: File) =>
@@ -62,6 +63,13 @@ export function GlobalAdd({ showSecured, vpsReady, onStop }: {
     document.addEventListener('paste', handlePaste);
     return () => document.removeEventListener('paste', handlePaste);
   }, [open]);
+
+  // A link handed over by another part of the app (lib/addUrl)
+  useEffect(() => onAddUrl(url => {
+    setDroppedTorrents(null);
+    setPastedUrl(url);
+    setOpen(true);
+  }), []);
 
   // Drop a .torrent anywhere -> the add dialog, preloaded with it. The
   // listeners are window-wide and swallow every file drop outside an own drop

@@ -5,6 +5,7 @@ import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
 import { formatStartAt } from '../utils/startAt';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
+import { onAddUrl } from '../lib/addUrl';
 import { DownloadItem } from './DownloadItem';
 import type { Download } from '../types';
 
@@ -15,6 +16,7 @@ vi.mock('../api', () => ({
   ensureMediaToken: vi.fn(),
   fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(), setStartAt: vi.fn(),
   stopAllDownloads: vi.fn(), resumeAllDownloads: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(),
 }));
 // Needs locale data registered by main.tsx; the date is not what is under test.
 vi.mock('react-time-ago', () => ({ default: ({ date }: { date: Date }) => <time dateTime={date.toISOString()}>ago</time> }));
@@ -60,6 +62,7 @@ beforeEach(() => {
   vi.mocked(api.getVideoStreamUrl).mockImplementation((id: number) => `/stream/${id}`);
   vi.mocked(api.getThumbUrl).mockImplementation((id: number, name: string) => `/thumbs/${id}/${name}`);
   vi.mocked(api.ensureMediaToken).mockResolvedValue('tok');
+  vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
 });
 
 describe('DownloadItem - progress and status', () => {
@@ -91,7 +94,39 @@ describe('DownloadItem - progress and status', () => {
     expect(document.querySelector('.progress-shimmer')).toBeNull();
     rerender(<DownloadItem download={makeDownload({ status: 'failed', error: 'Connection reset' })} onRetry={() => {}} onStop={() => {}} onPause={() => {}} onResume={() => {}} onDelete={() => {}} />);
     expect(screen.getAllByText('failed')).toHaveLength(2);
-    expect(screen.getAllByText('Connection reset').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Connection reset')).toHaveLength(1);
+  });
+
+  it('a known failure is put plainly, with the button that fixes it', () => {
+    const h = renderItem(makeDownload({
+      status: 'failed', error: 'HTTP Error 503', url: 'https://x/v',
+      error_info: { code: 'http_5xx', title: 'The site is having problems', hint: 'Retry in a while.', action: { kind: 'retry', label: 'Retry' } },
+    }));
+    expect(screen.getByText('The site is having problems')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP Error 503')).toBeNull();
+    fireEvent.click(screen.getByText('Retry', { selector: 'button' }));
+    expect(h.onRetry).toHaveBeenCalledWith(1);
+  });
+
+  it('"another quality" opens the add dialog with the link', () => {
+    const opened = vi.fn();
+    const off = onAddUrl(opened);
+    renderItem(makeDownload({
+      status: 'failed', error: 'x', url: 'https://x/v',
+      error_info: { code: 'format_gone', title: 'Gone', hint: 'Pick.', action: { kind: 'quality', label: 'Choose another quality' } },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another quality' }));
+    expect(opened).toHaveBeenCalledWith('https://x/v');
+    off();
+  });
+
+  it('a finished download says nothing about its earlier attempts, a running one only notes it', () => {
+    const error_info = { code: 'tg_flood', title: 'Telegram asked us to slow down', hint: 'Wait.', action: null };
+    const { unmount } = renderItem(makeDownload({ status: 'done', error: 'Attempt 1/6 failed: x', error_info }));
+    expect(screen.queryByText(/slow down/)).toBeNull();
+    unmount();
+    renderItem(makeDownload({ error: 'Attempt 1/6 failed: x', error_info }));
+    expect(screen.getByText('An earlier attempt failed: Telegram asked us to slow down')).toBeInTheDocument();
   });
 
   it('a waiting download reads its place in the queue', async () => {

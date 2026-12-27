@@ -306,13 +306,16 @@ def test_check_url_passes_cookies(dl, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('stderr, error', [
-    ('ERROR: Unsupported URL: https://x', 'Unsupported URL'),
-    ('ERROR: [youtube] 1: Video unavailable', 'Video unavailable'),
-    ('ERROR: Private video. Sign in', 'Private video'),
-    ('ERROR: something else entirely', 'ERROR: something else entirely'),
+    ('ERROR: Unsupported URL: https://x', 'ERROR: Unsupported URL: https://x'),
+    # The warnings before it used to push the reason past a 200-character cut
+    ('WARNING: ' + 'w' * 300 + '\nERROR: [youtube] 1: Video unavailable', 'ERROR: [youtube] 1: Video unavailable'),
+    # ...except the one that explains the error
+    ('WARNING: [youtube] The provided YouTube account cookies are no longer valid. x\nERROR: a\nERROR: a',
+     'WARNING: [youtube] The provided YouTube account cookies are no longer valid. x\nERROR: a'),
+    ('Traceback: odd', 'Traceback: odd'),
     ('', 'Unknown error'),
 ])
-def test_check_url_maps_known_failures(dl, monkeypatch, stderr, error):
+def test_check_url_gives_ytdlps_own_reason(dl, monkeypatch, stderr, error):
     monkeypatch.setattr(yh.subprocess, 'run', lambda *a, **k: completed(stderr=stderr, returncode=1))
     assert dl.check_url('https://x/1') == {'supported': False, 'error': error}
 
@@ -559,10 +562,12 @@ def test_both_methods_failing_marks_failed_with_the_reason(dl, db, sock, spawn, 
     run(dl.download('https://x/1', 'm1'))
     row = db.get_download_by_message_id('m1')
     assert row['status'] == 'failed' and row['speed'] == 0
-    assert row['error'] == 'Browser fallback not available (Playwright not installed)'
-    assert sock.of('download:status')[-1] == {
-        'message_id': 'm1', 'status': 'failed',
-        'error': 'Browser fallback not available (Playwright not installed)'}
+    # yt-dlp's reason first: the fallback's says nothing about why it failed
+    assert row['error'] == ('ERROR: HTTP Error 403: Forbidden\n'
+                            'Browser fallback: Browser fallback not available (Playwright not installed)')
+    event = sock.of('download:status')[-1]
+    assert event['status'] == 'failed' and event['error'] == row['error']
+    assert event['error_info']['code'] == 'http_403'
 
 
 def test_a_fallback_without_a_reason_gets_a_default_one(dl, db, spawn, monkeypatch):

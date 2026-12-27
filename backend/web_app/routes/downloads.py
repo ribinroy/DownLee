@@ -21,6 +21,7 @@ from backend.web_app.torrent import (
 )
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
 from backend.web_app.helpers import candidate_file_paths
+from backend.errors import with_info
 
 
 class DownloadRoutesMixin:
@@ -168,7 +169,7 @@ class DownloadRoutesMixin:
                 return jsonify({"error": "Only VPS transfers have a file list"}), 400
             if not self.vps_downloader:
                 return jsonify({"error": "VPS downloader not available"}), 503
-            return jsonify(self.vps_downloader.file_listing(download))
+            return jsonify(with_info(self.vps_downloader.file_listing(download), 'vps'))
 
         @self.app.route("/api/downloads/<int:download_id>/files/status", methods=["POST"])
         @token_required
@@ -258,7 +259,7 @@ class DownloadRoutesMixin:
             The work itself lives in backend/resume.py, shared with the network
             watchdog, so a retry the user asks for and one the watchdog does
             after a reconnect are the same code path."""
-            from backend.resume import resume_download
+            from backend.resume import resume_download, restart_failure
             data = request.json
             download_id = data.get("id")
             if download_id is None:
@@ -274,9 +275,13 @@ class DownloadRoutesMixin:
             if download_queue.admit_existing(download) == 'queued':
                 return jsonify({"status": "waiting"})
             if not resume_download(download):
-                get_db().update_download_by_message_id(download["message_id"], status=previous)
-                self.emit_status(download["message_id"], previous)
-                return jsonify({"error": "Failed to restart the download"}), 500
+                # The row goes back to how it was, its error included
+                source = download.get("downloaded_from")
+                get_db().update_download_by_message_id(
+                    download["message_id"], status=previous, error=download.get("error"))
+                self.emit_status(download["message_id"], previous, download.get("error"), source)
+                error = restart_failure(download) or "Failed to restart the download"
+                return jsonify(with_info({"error": error}, source)), 500
             return jsonify({"status": "ok"})
 
         @self.app.route("/api/stop", methods=["POST"])
@@ -349,14 +354,16 @@ class DownloadRoutesMixin:
                 )
                 try:
                     success = future.result(timeout=30)
-                    error = None if success else "Failed to restart download from Telegram"
+                    from backend.resume import restart_failure
+                    error = None if success else (
+                        restart_failure(download or {}) or "Failed to restart download from Telegram")
                 except Exception as e:
                     error = f"Failed to restart download: {str(e)}"
                 if error:
                     # Give back the slot admit_existing() took for it
                     db.update_download_by_message_id(message_id, status='paused', speed=0)
                     self.emit_status(message_id, 'paused')
-                    return jsonify({"error": error}), 500
+                    return jsonify(with_info({"error": error}, "telegram")), 500
 
             db.update_download_by_message_id(message_id, status='downloading', speed=0)
             self.emit_status(message_id, 'downloading')

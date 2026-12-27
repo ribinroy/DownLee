@@ -20,7 +20,7 @@ from backend.config import (
 from backend.database import get_db
 from backend.utils import human_readable_size, get_media_folder
 from backend.web_app import get_socketio
-from backend import heartbeat, metrics
+from backend import errors, heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.bandwidth import limiter
 
@@ -74,6 +74,7 @@ class TelegramDownloader:
 
     def __init__(self, download_tasks, skip_greeting=False):
         self.download_tasks = download_tasks
+        self.restart_errors = {}  # message id -> why its last restart was refused
 
         # Mute the "reporting for duty" message for this start only. Consumed
         # once, so a later web login in the same process still greets.
@@ -513,10 +514,8 @@ class TelegramDownloader:
         """Emit status change for a specific download"""
         socketio = get_socketio()
         if socketio:
-            data = {'message_id': str(message_id), 'status': status}  # String to avoid JS precision loss
-            if error:
-                data['error'] = error
-            socketio.emit('download:status', data)
+            # String id to avoid JS precision loss
+            socketio.emit('download:status', errors.status_payload(str(message_id), status, error, 'telegram'))
         if status == 'done':
             from backend.movie_folders import download_event
             download_event(message_id, 'done')
@@ -600,15 +599,18 @@ class TelegramDownloader:
             logging.error(f"No DB record for message_id={message_id}")
             return False
 
+        self.restart_errors.pop(message_id, None)
         chat_id = int(download['chat_id']) if download.get('chat_id') else self.default_chat_id()
         try:
             msg = await self.client.get_messages(chat_id, ids=message_id)
         except Exception as e:
             logging.error(f"Failed to fetch Telegram message {message_id}: {e}")
+            self.restart_errors[message_id] = errors.reason(e)
             return False
 
         if not msg or not msg.file:
             logging.error(f"Message {message_id} has no file attachment")
+            self.restart_errors[message_id] = 'The Telegram message is gone or has no file any more'
             return False
 
         # Determine download path from DB record
@@ -725,6 +727,7 @@ class TelegramDownloader:
         try:
             total_bytes = event.file.size or 0
             media = event.media
+            error_msg = None
 
             for attempt in range(1, MAX_RETRIES + 1):
                 if attempt > 1:
@@ -813,7 +816,7 @@ class TelegramDownloader:
                     metrics.record_download_stopped('telegram')
                     return
                 except Exception as e:
-                    error_msg = f"Attempt {attempt}/{MAX_RETRIES} failed: {str(e)}"
+                    error_msg = f"Attempt {attempt}/{MAX_RETRIES} failed: {errors.reason(e)}"
                     db.update_download_by_message_id(message_id, error=error_msg)
                     logging.error(error_msg)
                     if isinstance(e, (FileReferenceExpiredError, FilerefUpgradeNeededError)):
@@ -830,7 +833,7 @@ class TelegramDownloader:
 
             # All retries exhausted
             db.update_download_by_message_id(message_id, status='failed', speed=0, pending_time=None)
-            self.emit_status(message_id, 'failed')
+            self.emit_status(message_id, 'failed', error_msg)
             if entry.get("_status_msg_id"):
                 await self.edit_status_message(event, entry, "Failed")
             metrics.record_download_failed('telegram', 'max_retries')
@@ -1171,7 +1174,7 @@ class TelegramDownloader:
                 await self._safe_edit(msg, f"✅ `{name}` downloaded to DownLee")
                 return
             if status in ('failed', 'stopped'):
-                err = dl.get('error')
+                err = errors.in_words(dl.get('error'), 'vps')
                 await self._safe_edit(
                     msg, f"❌ `{name}` DownLee download {status}" + (f": {err}" if err else ""))
                 return

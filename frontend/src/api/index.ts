@@ -1,4 +1,5 @@
-import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult } from '../types';
+import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult, ErrorInfo } from '../types';
+import { ApiError } from './apiError';
 
 export const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : '';
 const TOKEN_KEY = 'auth_token';
@@ -227,6 +228,7 @@ export interface TransferFiles {
    *  local: VPS unreachable, so only what is on the home server. */
   source: 'live' | 'vps' | 'local';
   error: string | null;
+  error_info?: ErrorInfo;
   is_dir: boolean;
   files: {
     path: string;
@@ -374,7 +376,7 @@ export async function retryDownload(id: number): Promise<void> {
   // worked, so surface the server's reason.
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || 'Failed to restart the download');
+    throw new ApiError(body.error || 'Failed to restart the download', body.error_info);
   }
 }
 
@@ -439,11 +441,15 @@ export async function pauseDownload(message_id: string): Promise<void> {
 }
 
 export async function resumeDownload(message_id: string): Promise<void> {
-  await authFetch(`/api/resume`, {
+  const response = await authFetch(`/api/resume`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message_id }),
   });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new ApiError(body.error || 'Failed to resume the download', body.error_info);
+  }
 }
 
 export async function deleteDownload(message_id: string, delete_file: boolean = false): Promise<void> {
@@ -561,7 +567,7 @@ export interface DownloadOptions {
   start_at?: string;
 }
 
-export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string }> {
+export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string; error_info?: ErrorInfo }> {
   const response = await authFetch(`/api/url/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

@@ -10,6 +10,7 @@ import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 vi.mock('../api', () => ({
   fetchTorrentConfig: vi.fn(), fetchVpsFolders: vi.fn(), fetchMappings: vi.fn(),
   addTorrent: vi.fn(), addTorrentFile: vi.fn(), checkUrl: vi.fn(), downloadUrl: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(),
 }));
 
 const clientConfig = (over: Partial<api.TorrentClientConfig> = {}): api.TorrentClientConfig => ({
@@ -40,7 +41,7 @@ const typeUrl = (value: string) => fireEvent.change(urlInput(), { target: { valu
 
 const renderModal = (props: Partial<React.ComponentProps<typeof AddUrlModal>> = {}) => {
   const onClose = vi.fn();
-  const utils = renderWithClient(<AddUrlModal isOpen onClose={onClose} {...props} />);
+  const utils = renderWithClient(<AddUrlModal isOpen onClose={onClose} {...props} />, { router: true });
   return { ...utils, onClose };
 };
 
@@ -49,11 +50,12 @@ beforeEach(() => {
   vi.mocked(api.fetchTorrentConfig).mockResolvedValue(torrentConfig());
   vi.mocked(api.fetchVpsFolders).mockResolvedValue([folder(1, '/home/u/watched', { auto_sync: true }), folder(2, '/home/u/other'), folder(3, '/home/u/gone', { active: false })]);
   vi.mocked(api.fetchMappings).mockResolvedValue([mapping()]);
+  vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
 });
 
 describe('AddUrlModal - basics', () => {
   it('renders nothing while closed', () => {
-    renderWithClient(<AddUrlModal isOpen={false} onClose={() => {}} />);
+    renderWithClient(<AddUrlModal isOpen={false} onClose={() => {}} />, { router: true });
     expect(screen.queryByText('Add URL Download')).toBeNull();
   });
 
@@ -191,6 +193,30 @@ describe('AddUrlModal - URL check and download', () => {
     expect(await screen.findByText('URL not supported')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
     expect(await screen.findByText('Failed to check URL')).toBeInTheDocument();
+  });
+
+  it('a reason the server knows is explained, and its button closes the dialog', async () => {
+    vi.mocked(api.checkUrl).mockResolvedValue({ supported: false, error: 'ERROR: raw', error_info: {
+      code: 'private', title: 'This video is private', hint: 'Sign in.', action: { kind: 'settings', tab: 'cookies', label: 'Update cookies' } } });
+    const { onClose } = renderModal();
+    typeUrl('https://example.com/a');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    expect(await screen.findByText('This video is private')).toBeInTheDocument();
+    expect(screen.queryByText('ERROR: raw')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Update cookies' }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('a download refused on the spot is toasted: it has no row to say why', async () => {
+    const toasts = captureToasts();
+    vi.mocked(api.checkUrl).mockResolvedValue(checkResult());
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: 'ERROR: odd' });
+    renderModal();
+    typeUrl('https://example.com/a');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(toasts.titles()).toEqual(["Couldn't add the download"]));
+    toasts.stop();
   });
 
   it('shows a spinner while checking and ignores Enter meanwhile', async () => {

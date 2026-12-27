@@ -550,6 +550,11 @@ describe('retryDownload', () => {
     await expect(retryDownload(42)).rejects.toThrow('Nothing on disk to resume');
     stubFetch(textResponse('Bad gateway', 502));
     await expect(retryDownload(42)).rejects.toThrow('Failed to restart the download');
+    const error_info = { code: 'c', title: 'T', hint: 'H', action: null };
+    stubFetch(jsonResponse({ error: 'raw', error_info }, 500));
+    await expect(retryDownload(42)).rejects.toMatchObject({ message: 'raw', info: error_info });
+    stubFetch(jsonResponse({ error: 'no file', error_info }, 500));
+    await expect(resumeDownload('m1')).rejects.toMatchObject({ message: 'no file', info: error_info });
   });
 });
 

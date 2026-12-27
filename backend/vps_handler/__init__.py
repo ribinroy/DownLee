@@ -21,7 +21,7 @@ from pathlib import Path
 
 from backend.config import DOWNLOAD_DIR
 from backend.database import get_db, generate_uuid
-from backend import heartbeat, metrics
+from backend import errors, heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.bandwidth import limiter
 
@@ -117,10 +117,7 @@ class VpsDownloader:
         from backend.web_app import get_socketio, get_web_app
         socketio = get_socketio()
         if socketio:
-            data = {'message_id': message_id, 'status': status}
-            if error:
-                data['error'] = error
-            socketio.emit('download:status', data)
+            socketio.emit('download:status', errors.status_payload(message_id, status, error, 'vps'))
             web_app = get_web_app()
             if web_app:
                 web_app.emit_stats()
@@ -406,7 +403,7 @@ class VpsDownloader:
                 if plan['is_dir'] and download.get('file_count') != len(plan['files']):
                     get_db().update_download_by_message_id(message_id, file_count=len(plan['files']))
             except Exception as e:
-                plan, error = None, str(e) or e.__class__.__name__
+                plan, error = None, errors.reason(e)
         if plan is None:
             return {'source': 'local', 'error': error, **self._local_listing(download)}
 
@@ -674,8 +671,8 @@ class VpsDownloader:
             else:
                 # Keep partial files so a retry can resume.
                 logger.error(f"[vps] Download error for {remote_path}: {e}")
-                db.update_download_by_message_id(message_id, status='failed', speed=0, error=str(e))
-                self.emit_status(message_id, 'failed', str(e))
+                db.update_download_by_message_id(message_id, status='failed', speed=0, error=errors.reason(e))
+                self.emit_status(message_id, 'failed', errors.reason(e))
                 metrics.record_download_failed('vps', 'exception')
         finally:
             if client:
