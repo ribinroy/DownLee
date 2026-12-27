@@ -42,7 +42,7 @@ import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
-from backend import disk_guard
+from backend import disk_guard, heartbeat
 from backend.database import get_db
 
 logger = logging.getLogger(__name__)
@@ -671,11 +671,15 @@ class QueueRunner(threading.Thread):
         self.interval = interval
 
     def run(self):
+        heartbeat.register('download_queue', every=self.interval)
         while True:
+            heartbeat.begin('download_queue')
             try:
                 tick()
             except Exception as e:  # a runner that dies silently strands the queue
                 logger.error("download queue tick failed: %s", e)
+                heartbeat.fail('download_queue', e)
+            heartbeat.end('download_queue')
             _wake.wait(self.interval)
             _wake.clear()
 

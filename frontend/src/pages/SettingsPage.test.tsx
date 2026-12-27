@@ -31,6 +31,9 @@ vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () =>
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
 vi.mock('../components/MediaServersSettings', () => ({ MediaServersSettings: () => <div data-testid="panel-media-servers" /> }));
 vi.mock('../components/SpeedLimitSettings', () => ({ SpeedLimitSettings: () => <div data-testid="panel-speed" /> }));
+vi.mock('../components/StatusSettings', () => ({
+  StatusSettings: ({ tabs }: { tabs: { id: string }[] }) => <div data-testid="panel-status">{tabs.map(t => t.id).join(' ')}</div>,
+}));
 vi.mock('../components/LowDiskSettings', () => ({ LowDiskSettings: () => <div data-testid="panel-low-disk" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
@@ -105,6 +108,7 @@ describe('SettingsPage - tab routing', () => {
       expect(screen.getByTestId(testId)).toBeInTheDocument();
       expect(current()).toContain(label);
     };
+    expectTab('Status', 'status', 'panel-status');
     expectTab('Sources', 'sources', 'panel-sources');
     expectTab('Movies & themes', 'folders', 'panel-folders');
     expectTab('Renaming', 'renaming', 'panel-renaming');
@@ -120,6 +124,16 @@ describe('SettingsPage - tab routing', () => {
     fireEvent.click(nav().getByRole('button', { name: /^Cookies/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/settings/cookies');
     expect(await screen.findByRole('button', { name: 'Save Cookies' })).toBeInTheDocument();
+  });
+
+  it('tells the Status panel which tabs it may link to', async () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps']);
+    renderAt('/settings/status');
+    const panel = await screen.findByTestId('panel-status');
+    expect(panel).toHaveTextContent('telegram');
+    expect(panel).not.toHaveTextContent('vps');
+    expect(panel).not.toHaveTextContent('visibility');
   });
 
   it('hands the Sources panel the shared downloads refresh', () => {
@@ -318,8 +332,8 @@ describe('SettingsPage - hidden tabs', () => {
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps', 'password']);
     renderAt('/settings/vps');
     expect(screen.queryByTestId('panel-vps')).toBeNull();
-    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/sources'));
-    expect(await screen.findByTestId('panel-sources')).toBeInTheDocument();   // one render after the URL
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/status'));
+    expect(await screen.findByTestId('panel-status')).toBeInTheDocument();   // one render after the URL
     expect(screen.queryByTestId('panel-vps')).toBeNull();
   });
 
@@ -338,7 +352,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(15);
+    expect(switches).toHaveLength(16);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -346,7 +360,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
+      ['password', 'status', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });

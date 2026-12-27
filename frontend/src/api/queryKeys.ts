@@ -20,6 +20,7 @@ export const qk = {
   duplicateStatus: (includeHidden: boolean) => ['duplicates', 'status', includeHidden] as const,
   duplicateResults: (scanId: string, search: string, includeHidden: boolean) =>
     ['duplicates', 'results', scanId, search, includeHidden] as const,
+  status: (includeHidden: boolean) => ['status', includeHidden] as const,
   mediaServers: () => ['settings', 'media-servers'] as const,
   speedLimits: () => ['settings', 'speed-limits'] as const,
   vrSettings: () => ['vr', 'settings'] as const,

@@ -76,7 +76,7 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers, speed_limits, disk_guard)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers, speed_limits, disk_guard, status)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
@@ -97,6 +97,8 @@ Main Thread
 |  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
 |  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
 |  |- disk_guard.py                 # Low-disk protection: free-space survey + ledger the queue decides with
+|  |- heartbeat.py                 # What the worker loops report (turns, last error) + cleaning of error texts
+|  |- status.py                    # The Status page: every item's state, checks run on demand and kept briefly
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
 |  |- duplicates.py                 # Duplicate finder: staged scan (size, edges, full hash) + checked delete
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
@@ -142,6 +144,7 @@ Main Thread
 |        |- ToDownloadPill.tsx      # Header "to download" figure + the per-disk space forecast
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
+|        |- StatusSettings.tsx      # Settings → Status: is everything working, problems first
 |        |- LowDiskSettings.tsx     # Settings → Storage: minimum free space per disk, live state of each
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
 |        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
@@ -492,6 +495,9 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `GET /api/settings/media-servers` - `{servers: [{kind: jellyfin|plex, configured, url, has_token, enabled, full_scan_fallback, path_mappings: [{from, to}], last: {at, status: ok|skipped|retrying|error, message, scope: paths|full|null}|null, pending}]}`; the key itself is never returned (see *Media server refresh*)
 - `PUT /api/settings/media-servers/<kind>` (any of `{url, token, enabled, full_scan_fallback, path_mappings}`; what isn't sent is kept) / `DELETE` - the server's new state
 - `POST /api/settings/media-servers/<kind>/test` `{url?, token?}` -> `{success, name, version, libraries: [{name, paths}]}` or `{success: false, error}`; `POST .../<kind>/refresh` - full scan now, the outcome in `last`
+
+### Status (Settings → Status)
+- `GET /api/status` (`?include_hidden=1`) - `{now, items: [{id, group: connections|system|workers, label, state: ok|problem|not_set_up|off|unknown, message, detail, last_error: {at, message}|null, checked_at, tab, checking}]}`; times are unix seconds. `POST /api/status/check` checks again now, same answer. 503 `database_down` when the login itself can't be checked (see *Status page*)
 
 ### Duplicate finder (Settings → Storage)
 See *Duplicate finder* below. All take the secured view as `include_hidden`.
@@ -1757,6 +1763,51 @@ outcome per server) - separate, so the worker never rewrites the config.
   messages count paths, never name them - a download may be secured.
 - Tests: the autouse `media_worker` fixture (conftest) gives every test a
   threadless worker and makes any unfaked `_request` fail.
+
+## Status page
+
+Settings → **Status** (tab id `status`, second in the list so `/settings` and the
+hidden-tab fallback still land on Password). One list that says whether
+everything works: internet, Telegram, the VPS, each torrent client, Jellyfin /
+Plex, the database, yt-dlp, ffmpeg and the background workers.
+`backend/status.py` decides; `backend/heartbeat.py` is what the workers write to.
+
+- **Workers report from their own loop**: `heartbeat.register(id, every=)` on
+  the thread, then `begin` / `fail(error)` / `end` around each turn, and
+  `doing(id, label, limit)` around a long job. `judge()` turns that into a
+  state: thread gone, one turn running past `stuck_after`, no turn for twice
+  its interval (at least a minute more), or three failed turns in a row (one for the
+  hourly autoSync) are problems. A single failure stays `ok` and is shown as the
+  last error. **A new worker loop needs these calls and a line in
+  `_Snapshot._parts()`.** The functions never raise and ignore a worker that
+  didn't register. Errors a loop swallows itself have to be passed to `fail()`
+  too (autoSync's failed login was only logged). The movie-folder pool has
+  `_Worker.health()` instead (several threads, started on demand); the asyncio
+  loop behind yt-dlp is asked to run a callback.
+- **Checks run only when the page asks** (`_Checks`), each on its own thread. A
+  request waits 1s for them, then answers with `checking: true` on the rest and
+  the page asks again every second (else every 30s, not in a background tab).
+  Past its deadline a check is a problem, "didn't answer", and never runs twice
+  at once. Results are kept 60s (yt-dlp 15 min) and dropped when the settings
+  they belong to change (`tag`). Check again skips that, within 3s of itself.
+- **Few logins**: the VPS goes over the explorer's pooled session
+  (`vps_session`); a torrent client the torrent watcher polls anyway reports
+  through `heartbeat.observe()` and isn't asked; a rejected login is left alone
+  for 10 min (qBittorrent bans addresses that keep trying).
+- **Taken as known, not checked**: internet is the watchdog's last probe (left
+  out with `NET_WATCHDOG=0`), a media server is how its last refresh went. A
+  scheduled job whose last run failed is the Job scheduler's problem.
+- **Texts are cleaned before they are kept** (`safe_text`): logins, tokens,
+  addresses past the host, SQL and - for worker errors - file paths, which may
+  be secured. The full text is in the log. Hidden torrent clients and secured
+  autoSync folders only count with `include_hidden`.
+- With the database down no login can be checked, so the routes answer 503
+  with that reason and the page shows it.
+- UI: `components/StatusSettings.tsx`, `hooks/useStatus.ts`, `utils/status.ts`
+  (problems first, then groups). The link to a fix is only drawn when that
+  settings tab is currently shown.
+- Not covered: per-transfer threads, the thumbnail pool, seek previews.
+- Tests: the autouse `_reset_status` fixture clears both modules' memory.
 
 ## Logging
 

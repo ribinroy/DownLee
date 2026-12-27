@@ -33,6 +33,7 @@ import socket
 import threading
 import time
 
+from backend import heartbeat
 from backend.config import (
     NET_PROBE_HOSTS, NET_PROBE_INTERVAL, NET_STALL_SECONDS,
 )
@@ -92,19 +93,24 @@ class NetworkWatchdog(threading.Thread):
         self._stopping.set()
 
     def run(self):
+        heartbeat.register('net_watchdog', every=self.interval, stuck_after=600)
         # A moment's grace so the first tick doesn't race database init.
         time.sleep(10)
         while not self._stopping.is_set():
+            heartbeat.begin('net_watchdog')
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the thread must survive
                 logger.warning("network watchdog tick failed: %s", e)
+                heartbeat.fail('net_watchdog', e)
+            heartbeat.end('net_watchdog')
             self._stopping.wait(self.interval)
 
     # --- The tick ---------------------------------------------------------
     def tick(self, now=None):
         now = now or time.time()
         online = self._probe()
+        heartbeat.observe('internet', None if online else 'No connection to the internet')
 
         if self.online and not online:
             self.online = False

@@ -48,6 +48,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 from backend import media_servers
+from backend.heartbeat import describe
 from backend.utils import find_tool, ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
@@ -848,6 +849,10 @@ class _Worker:
         self._recent = []
         self._seq = 0
         self._holds = []               # path lists being renamed (see hold())
+        self._started_at = None        # when a job last started / ended, for health()
+        self._ended_at = None
+        self._failures = 0             # jobs in a row that raised
+        self._last_error = None
 
     def submit(self, key, fn, *args, **info):
         with self._lock:
@@ -929,7 +934,7 @@ class _Worker:
                 if self._pending.get(key) is not entry:
                     continue                    # cancelled while it waited
                 del self._pending[key]
-                entry['started_at'] = time.time()
+                entry['started_at'] = self._started_at = time.time()
                 self._running[entry_id] = (key, entry)
             try:
                 outcome = fn(*args)
@@ -942,10 +947,32 @@ class _Worker:
             with self._lock:
                 self._running.pop(entry_id, None)
                 self._idle.notify_all()
+                self._ended_at = time.time()
+                if status == 'error':
+                    self._failures += 1
+                    self._last_error = {'at': self._ended_at, 'message': describe(extra.get('error') or 'Error')}
+                else:
+                    self._failures = 0
                 if entry['kind'] != 'event':
                     entry.update(extra, status=status, finished_at=time.time())
                     self._recent.insert(0, entry)
                     del self._recent[RECENT_JOBS:]
+
+    def health(self) -> dict:
+        """For the Status page: how the pool is doing, naming no folder."""
+        with self._lock:
+            return {
+                'threads': len(self._threads),
+                'alive': sum(t.is_alive() for t in self._threads),
+                'running': len(self._running),
+                'running_since': min((e['started_at'] for _k, e in self._running.values()), default=None),
+                'waiting': len(self._pending),
+                'waiting_since': min((e['queued_at'] for e in self._pending.values()), default=None),
+                'started_at': self._started_at,
+                'ended_at': self._ended_at,
+                'failures': self._failures,
+                'last_error': self._last_error,
+            }
 
     def snapshot(self):
         """{running: [...], current: the first of them or None, queued, recent}."""
@@ -1072,6 +1099,10 @@ def theme_target(download: dict):
 
 def request_organize(folder):
     return _worker.submit(('organize', normalize(folder)), organize_folder, normalize(folder))
+
+
+def health() -> dict:
+    return _worker.health()
 
 
 def activity() -> dict:
