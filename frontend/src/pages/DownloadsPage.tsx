@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Search, Download, Loader2, X } from 'lucide-react';
 import { useLayoutContext } from '../components/Layout';
@@ -13,15 +13,16 @@ export function DownloadsPage() {
     sortBy, setSortBy, sortOrder, setSortOrder,
     authors, selectedAuthor, setSelectedAuthor,
     filter, setFilter,
-    loadMore, onRetry, onStop, onPause, onResume, onDelete,
+    loadMore, onRetry, onStop, onPause, onResume, onDelete, downloadsScroll,
   } = useLayoutContext();
   useErrorToast(error, "Couldn't load downloads");
 
   const searchRef = useRef<HTMLInputElement>(null);
 
-  // Focus search on mount
+  // Focus search on mount - without scrolling up to it, which would undo the
+  // restored position below
   useEffect(() => {
-    searchRef.current?.focus();
+    searchRef.current?.focus({ preventScroll: true });
   }, []);
 
   // `/?q=<text>` opens the list searched for it (a link to one download,
@@ -33,6 +34,17 @@ export function DownloadsPage() {
     setSearch(linkedQuery);
     setParams(p => { const next = new URLSearchParams(p); next.delete('q'); return next; }, { replace: true });
   }, [linkedQuery, setSearch, setParams]);
+
+  // Coming back from another page (a folder opened from a row, settings, ...)
+  // returns to where the list was left. The rows are still loaded - Layout
+  // holds the query - so the height is there at once. A `?q=` link is a new
+  // search and starts at the top. The cleanup reads the position while the
+  // list is still in the DOM, before a shorter page can clamp it.
+  const freshSearch = useRef(linkedQuery !== null);
+  useLayoutEffect(() => {
+    window.scrollTo(0, freshSearch.current ? 0 : downloadsScroll.current);
+    return () => { downloadsScroll.current = window.scrollY; };
+  }, [downloadsScroll]);
 
   // Scroll to load more
   useEffect(() => {

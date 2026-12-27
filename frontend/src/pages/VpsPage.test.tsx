@@ -115,6 +115,24 @@ describe('VpsPage - tabs', () => {
     expect(screen.queryByTestId('panel-transmission')).toBeNull();
   });
 
+  it('scrolls the tab strip sideways to the active tab when it is cut off', async () => {
+    // A 300px strip with the active tab ending at 460px
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const [left, right] = this.getAttribute('aria-current') === 'page' ? [360, 460] : [0, 300];
+      return { left, right, top: 0, bottom: 0, width: right - left, height: 0, x: left, y: 0, toJSON: () => ({}) };
+    });
+    try {
+      vi.mocked(api.fetchTorrentConfig).mockResolvedValue(
+        torrentConfig(clientConfig(true), clientConfig(true), clientConfig(true)));
+      renderAt('/vps/rtorrent');
+      const active = await screen.findByRole('button', { name: /rTorrent/, current: 'page' });
+      expect(active.parentElement).toHaveClass('overflow-x-auto');
+      await waitFor(() => expect(active.parentElement!.scrollLeft).toBeGreaterThanOrEqual(160));
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it('a hidden client falls back to Files, unless secured items are shown', async () => {
     vi.mocked(api.fetchTorrentConfig).mockResolvedValue(torrentConfig(clientConfig(true, true), clientConfig(false)));
     const { unmount } = renderAt('/vps/transmission');

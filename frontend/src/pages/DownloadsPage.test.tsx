@@ -25,7 +25,7 @@ const makeContext = (over: Partial<LayoutContext> = {}): LayoutContext => ({
   authors: [], selectedAuthor: '', setSelectedAuthor: vi.fn(),
   filter: 'all', setFilter: vi.fn(),
   loadMore: vi.fn(), onRetry: vi.fn(), onStop: vi.fn(), onPause: vi.fn(), onResume: vi.fn(), onDelete: vi.fn(),
-  showSecured: false, refreshDownloads: vi.fn(), vpsReady: false,
+  showSecured: false, refreshDownloads: vi.fn(), vpsReady: false, downloadsScroll: { current: 0 },
   ...over,
 });
 
@@ -156,5 +156,38 @@ describe('DownloadsPage - a link to one download', () => {
   it('without it, the search is left alone', () => {
     const { ctx } = renderPage();
     expect(ctx.setSearch).not.toHaveBeenCalled();
+  });
+});
+
+describe('DownloadsPage - scroll position', () => {
+  const setScrollY = (value: number) =>
+    Object.defineProperty(window, 'scrollY', { configurable: true, writable: true, value });
+  let scrollTo: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    setScrollY(0);
+    scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation((...args: unknown[]) => { setScrollY(args[1] as number); });
+  });
+  afterEach(() => { scrollTo.mockRestore(); setScrollY(0); });
+
+  it('remembers where the list was left and returns there, search focus included', () => {
+    const downloadsScroll = { current: 0 };
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    const first = renderPage({ downloadsScroll });
+    expect(window.scrollY).toBe(0);
+    setScrollY(1400);
+    first.unmount();
+    expect(downloadsScroll.current).toBe(1400);
+    setScrollY(0);   // the other page is short
+    renderPage({ downloadsScroll });
+    expect(window.scrollY).toBe(1400);
+    // Focusing the box must not scroll back up to it
+    expect(focus).toHaveBeenLastCalledWith({ preventScroll: true });
+    focus.mockRestore();
+  });
+
+  it('a ?q= link is a new search and starts at the top', () => {
+    setScrollY(300);
+    renderPage({ downloadsScroll: { current: 1400 } }, '/?q=Dune');
+    expect(window.scrollY).toBe(0);
   });
 });

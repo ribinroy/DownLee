@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   HardDrive, Folder, File as FileIcon, Download as DownloadIcon, RefreshCw, Loader2,
@@ -253,6 +253,23 @@ export function VpsPage() {
   const torrentTabActive = shownClients.some(c => c.id === tab);
   const filesVisible = !torrentTabActive;
 
+  // On a phone the tab strip scrolls sideways: keep the active tab in view,
+  // also once the clients and their counts have loaded and widened the strip.
+  // Sets scrollLeft rather than scrollIntoView, which could move the page too.
+  const tabStripRef = useRef<HTMLDivElement>(null);
+  const activeTabId = torrentTabActive ? tab : 'files';
+  const countsLoaded = Object.keys(counts).length;
+  const filesLoaded = allEntries.length > 0;
+  useEffect(() => {
+    const strip = tabStripRef.current;
+    const active = strip?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!strip || !active) return;
+    const box = strip.getBoundingClientRect();
+    const btn = active.getBoundingClientRect();
+    if (btn.left < box.left) strip.scrollLeft -= box.left - btn.left;
+    else if (btn.right > box.right) strip.scrollLeft += btn.right - box.right;
+  }, [activeTabId, shownClients.length, countsLoaded, filesLoaded]);
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-4 pt-2 sm:pt-4 pb-24 w-full">
       {/* Header */}
@@ -301,11 +318,17 @@ export function VpsPage() {
       {/* Account usage (quota + traffic), with server health behind the chevron */}
       <VpsUsageBar />
 
-      {/* Tabs */}
-      <div className="flex items-center gap-1 mb-4 border-b border-slate-700/60">
+      {/* Tabs. The strip scrolls sideways when they don't fit; it overlaps the
+          wrapper's border itself, as a -mb-px on the tabs would be clipped. */}
+      <div className="mb-4 border-b border-slate-700/60">
+      <div
+        ref={tabStripRef}
+        className="flex items-center gap-1 -mb-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         <button
           onClick={() => navigate(ROUTES.VPS_FILES)}
-          className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+          aria-current={filesVisible ? 'page' : undefined}
+          className={`flex shrink-0 items-center gap-2 px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
             filesVisible
               ? 'border-cyan-500 text-white'
               : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -317,7 +340,8 @@ export function VpsPage() {
           <button
             key={c.id}
             onClick={() => navigate(`${ROUTES.VPS}/${c.id}`)}
-            className={`flex items-center gap-2 px-4 py-2 text-sm font-medium border-b-2 -mb-px transition-colors ${
+            aria-current={tab === c.id ? 'page' : undefined}
+            className={`flex shrink-0 items-center gap-2 px-3 sm:px-4 py-2 text-sm font-medium whitespace-nowrap border-b-2 transition-colors ${
               tab === c.id
                 ? 'border-purple-500 text-white'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -326,6 +350,7 @@ export function VpsPage() {
             <Magnet className="w-4 h-4" /> {c.label}{counts[c.id] ? ` (${counts[c.id]})` : ''}
           </button>
         ))}
+      </div>
       </div>
 
       {/* Torrent panels stay mounted so their counts keep refreshing for the tab badges */}

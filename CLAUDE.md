@@ -334,7 +334,7 @@ endpoint at that URL", faults → `rTorrent: <faultString>`).
 - Control commands for many hashes go in one `system.multicall`; a failed entry
   doesn't stop the rest, and the first fault is raised after they ran.
 - Frontend: every client picker, card and tab loops over `TORRENT_CLIENTS`
-  (VPS page tabs at `/vps/<client>`, Settings cards, the Telegram fallback and
+  (VPS page tabs at `/vps/<client>` (a strip that scrolls sideways on a phone and keeps the active tab in view), Settings cards, the Telegram fallback and
   per-channel pickers, the add dialog), so a fourth client is one entry there
   plus a backend module.
 
@@ -701,6 +701,7 @@ All API access goes through **React Query** (`@tanstack/react-query`):
 - Central key registry `frontend/src/api/queryKeys.ts` (`qk.*`). Mutations invalidate by **prefix** (`['torrent']`, `['vps']`, `['telegram']`, `['downloads']`) so a change refreshes every dependent screen.
 - Per-domain hooks in `frontend/src/hooks/` (`useDownloads`, `useTorrents`, `useVps`, `useTelegram`, `useSettings`, `useMisc`) wrap the `api/index.ts` fetchers — queries via `useQuery`/`useInfiniteQuery`, writes via `useMutation` with `onSuccess` invalidation. `api/index.ts` remains the transport layer.
 - **Realtime** (`hooks/useRealtime.ts`, mounted once in `Layout`): Socket.IO events **patch the query cache** via `setQueryData` (no refetch) — `download:new/progress/status/deleted/meta` update the `['downloads']` infinite-query pages; `stats` updates `qk.stats()`; a (re)connect invalidates once to resync.
+- **The downloads list keeps its scroll position** across pages: `DownloadsPage` saves `window.scrollY` into Layout's `downloadsScroll` ref when it unmounts (Layout also holds the filters and loaded pages, so the rows are there at once) and restores it on mount; a `?q=` link starts at the top. The search box is focused with `preventScroll`, or it would undo it.
 - Live panels use `refetchInterval` (torrent list 20s) instead of `setInterval`.
 - Imperative/on-demand calls stay direct (FolderBrowser `browseVps`/`browseLocal`, `checkVideoFile`, URL builders, `setToken`).
 
@@ -964,6 +965,11 @@ a pulled USB drive disappears from the sidebar.
   the padding transitions with it, and a list scrolled to the bottom is held there
   while the padding grows so the last rows ride up above the bar. The current directory lives in the URL
   (`/files?path=...`), so browser back/forward is the explorer's history.
+  **Going back keeps the scroll**: `ExplorerPage` remembers each folder's `scrollTop`
+  by path (in memory, for as long as the page is open; not while filtered or searching)
+  and restores it in a layout effect once that folder's listing is in - browser
+  back/forward, Up, Backspace and breadcrumbs alike. Opening a folder from the list
+  forgets its entry, so that always starts at the top.
   **A plain click always opens; ctrl/⌘-click selects** (shift-click for a range),
   even with something already selected - a selection left by a right-click, a
   rename or a `?select=` link used to put the list in "selection mode", so the
