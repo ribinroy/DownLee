@@ -10,11 +10,15 @@ import { ToDownloadPill } from './ToDownloadPill';
 import { useToast } from '../lib/notify';
 import { ROUTES } from '../routes';
 import type { Download as DownloadType, Stats } from '../types';
+import type { StatusUpdate } from '../api/socket';
 import {
   useDownloads, useStats, useAuthors,
   useRetryDownload, useStopDownload, usePauseDownload, useResumeDownload, useDeleteDownload,
 } from '../hooks/useDownloads';
 import { useVpsConfig, useVpsFolders } from '../hooks/useVps';
+import { useErrorAction } from '../hooks/useErrorAction';
+import { errorInfoOf } from '../api/apiError';
+import { openAddUrl } from '../lib/addUrl';
 import { useRealtime, type RealtimeCallbacks } from '../hooks/useRealtime';
 import { applyUpdate } from '../lib/pwa';
 
@@ -137,6 +141,11 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const vpsFolders = useVpsFolders();
   const vpsReady = !!vpsConfig.data?.configured && (vpsFolders.data ?? []).some(f => f.active);
 
+  // A failure says why, with the button that would fix it. Kept in a ref: the
+  // socket reconnects whenever the callbacks below change.
+  const errorAction = useErrorAction(showSecured);
+  const failedToast = useRef<(s: StatusUpdate, d: DownloadType) => void>(() => {});
+
   // Realtime: socket patches the query cache; surface toasts + connection state.
   const realtimeCb: RealtimeCallbacks = useMemo(() => ({
     onConnectedChange: setConnected,
@@ -144,7 +153,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     onStatusChange: (s, d) => {
       if (!d) return;
       if (s.status === 'done') addToast({ type: 'success', title: 'Download Complete', message: d.file, duration: 5000 });
-      else if (s.status === 'failed') addToast({ type: 'error', title: 'Download Failed', message: d.file, duration: 6000 });
+      else if (s.status === 'failed') failedToast.current(s, d);
     },
   }), [addToast]);
   useRealtime(realtimeCb);
@@ -155,16 +164,47 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const pauseMut = usePauseDownload();
   const resumeMut = useResumeDownload();
   const deleteMut = useDeleteDownload();
+  // Refused outright. Its own button can't be "retry": that is what just failed.
+  const refusedToast = (title: string, e: unknown) => {
+    const info = errorInfoOf(e);
+    const button = errorAction(info);
+    addToast({
+      type: 'error', title,
+      message: info ? `${info.title}. ${info.hint}` : (e as Error).message,
+      duration: info ? 9000 : 6000,
+      action: button ? { label: button.label, onClick: button.run } : undefined,
+    });
+  };
   const onRetry = async (id: number) => {
     try {
       await retryMut.mutateAsync(id);
     } catch (e) {
-      addToast({ type: 'error', title: 'Retry failed', message: (e as Error).message, duration: 6000 });
+      refusedToast('Retry failed', e);
     }
   };
+  useEffect(() => {
+    failedToast.current = (s, d) => {
+      const button = errorAction(s.error_info, {
+        onRetry: () => onRetry(d.id),
+        onQuality: d.url ? () => openAddUrl(d.url!) : undefined,
+      });
+      addToast({
+        type: 'error', title: 'Download Failed',
+        message: s.error_info ? `${s.error_info.title}: ${d.file}` : d.file,
+        duration: button ? 9000 : 6000,
+        action: button ? { label: button.label, onClick: button.run } : undefined,
+      });
+    };
+  });
   const onStop = async (message_id: string) => { await stopMut.mutateAsync(message_id); };
   const onPause = async (message_id: string) => { await pauseMut.mutateAsync(message_id); };
-  const onResume = async (message_id: string) => { await resumeMut.mutateAsync(message_id); };
+  const onResume = async (message_id: string) => {
+    try {
+      await resumeMut.mutateAsync(message_id);
+    } catch (e) {
+      refusedToast('Resume failed', e);
+    }
+  };
   const onDelete = async (message_id: string, deleteFile?: boolean) => {
     await deleteMut.mutateAsync({ messageId: message_id, deleteFile });
   };

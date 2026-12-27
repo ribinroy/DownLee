@@ -892,7 +892,9 @@ def test_max_retries_marks_the_download_failed(tg, db, sio, fast_sleep, monkeypa
     rec = row(db, ev)
     assert rec['status'] == 'failed' and rec['error'] == 'Attempt 7/7 failed: fail 6'
     assert rec['speed'] == 0 and rec['pending_time'] is None
-    assert sio.of('download:status') == [{'message_id': str(ev.id), 'status': 'failed'}]
+    # With its reason: the page drops the old error on every status event
+    assert sio.of('download:status') == [
+        {'message_id': str(ev.id), 'status': 'failed', 'error': 'Attempt 7/7 failed: fail 6'}]
     assert '❌ Status: Failed' in ev.replies[0].edits
     assert ev.id not in tg.download_tasks
 
@@ -963,9 +965,11 @@ def test_restart_refuses_when_there_is_nothing_to_restart(tg, db):
     db.add_download(file='x.mp4', status='failed', message_id=ev.id, chat_id=CHAT)
     tg.client.get_messages_error = RuntimeError('offline')
     assert run(tg.restart_download(ev.id)) is False                   # can't fetch the message
+    assert tg.restart_errors[ev.id]
     tg.client.get_messages_error = None
     ev.file = None
     assert run(tg.restart_download(ev.id)) is False                   # message lost its attachment
+    assert 'has no file' in tg.restart_errors[ev.id]
     ev.file = FakeFile('x.mp4', 'video/mp4', 3)
     db.update_download_by_message_id(ev.id, file='')
     assert run(tg.restart_download(ev.id)) is False                   # no filename stored

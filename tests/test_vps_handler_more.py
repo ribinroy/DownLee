@@ -349,7 +349,9 @@ def test_an_error_mid_transfer_fails_the_pull_with_its_reason(db, handler, pull,
     handler._download(REMOTE, 'p-1', pull['dest_base'])
     record = db.get_download_by_message_id('p-1')
     assert record['status'] == 'failed' and 'reset by peer' in record['error']
-    assert socket[-1][1] == {'message_id': 'p-1', 'status': 'failed', 'error': 'Connection reset by peer'}
+    event = socket[-1][1]
+    assert event['status'] == 'failed' and event['error'] == 'Connection reset by peer'
+    assert event['error_info']['code'] == 'vps_dropped'
 
 
 def test_a_finished_video_is_handed_to_the_metadata_extractor(db, handler, sftp, tmp_path, monkeypatch):

@@ -17,6 +17,16 @@ export interface FileMeta {
   format?: string;
 }
 
+/** An error in plain words (backend/errors.py). Absent for one the server
+ *  doesn't recognise: that is shown exactly as it is. */
+export interface ErrorInfo {
+  code: string;
+  title: string;
+  hint: string;
+  /** What would fix it. `tab` is a settings tab id, for `settings`. */
+  action: { kind: 'settings' | 'retry' | 'upgrade_ytdlp' | 'quality'; tab?: string; label: string } | null;
+}
+
 export interface Download {
   id: number;
   message_id: string | null;  // UUID for yt-dlp or Telegram message ID as string
@@ -25,6 +35,8 @@ export interface Download {
   progress: number;
   speed: number;
   error: string | null;
+  /** What `error` means, when the server knows. */
+  error_info?: ErrorInfo | null;
   updated_at: string;
   created_at: string;
   downloaded_bytes: number;
@@ -93,6 +105,7 @@ export interface VideoFormat {
 export interface UrlCheckResult {
   supported: boolean;
   error?: string;
+  error_info?: ErrorInfo;
   title?: string;
   duration?: number;
   filesize?: number;

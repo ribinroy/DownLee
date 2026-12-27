@@ -38,6 +38,7 @@ from backend.config import (
 )
 from backend.bandwidth import limiter
 from backend.database import get_db
+from backend.errors import status_payload
 from backend.resume import resume_download
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ NEAR_DONE_PROGRESS = 99
 # and mark it failed - better an honest failure with a retry button than a row
 # that claims to be downloading forever.
 STARTUP_RESUME_ATTEMPTS = 10
+UNRESUMED = 'Interrupted by a restart and could not be resumed automatically'
 
 
 def probe_connectivity(hosts=None, timeout=4.0) -> bool:
@@ -187,9 +189,8 @@ class NetworkWatchdog(threading.Thread):
                 unresumed.append(message_id)  # Telegram still connecting, most likely
                 continue
             db.update_download_by_message_id(
-                message_id, status='failed', speed=0, pending_time=None,
-                error='Interrupted by a restart and could not be resumed automatically')
-            self._emit_status(message_id, 'failed')
+                message_id, status='failed', speed=0, pending_time=None, error=UNRESUMED)
+            self._emit_status(message_id, 'failed', UNRESUMED)
         self._orphans = unresumed
 
     # --- Stall handling ---------------------------------------------------
@@ -249,8 +250,8 @@ class NetworkWatchdog(threading.Thread):
         logger.warning("could not resume %s", name)
         return False
 
-    def _emit_status(self, message_id, status):
+    def _emit_status(self, message_id, status, error=None):
         from backend.web_app import get_socketio
         socketio = get_socketio()
         if socketio:
-            socketio.emit('download:status', {'message_id': message_id, 'status': status})
+            socketio.emit('download:status', status_payload(message_id, status, error))

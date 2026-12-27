@@ -19,6 +19,7 @@ from backend.web_app.torrent import (
 )
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
 from backend.web_app.helpers import candidate_file_paths
+from backend.errors import with_info
 
 
 class UrlRoutesMixin:
@@ -37,7 +38,7 @@ class UrlRoutesMixin:
                 return jsonify({"error": "yt-dlp downloader not available"}), 500
 
             result = self.ytdlp_downloader.check_url(url)
-            return jsonify(result)
+            return jsonify(with_info(result, 'ytdlp'))
 
         @self.app.route("/api/url/download", methods=["POST"])
         @token_required
@@ -74,7 +75,7 @@ class UrlRoutesMixin:
             )
 
             if 'error' in result:
-                return jsonify(result), 400
+                return jsonify(with_info(result, 'ytdlp')), 400
 
             return jsonify(result)
 

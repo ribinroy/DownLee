@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 from backend.config import DOWNLOAD_DIR
 from backend.database import get_db, generate_uuid
 from backend.web_app import get_socketio
-from backend import metrics
+from backend import errors, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.utils import ytdlp_tool_args
 from backend.bandwidth import limiter
@@ -25,6 +25,16 @@ logger = logging.getLogger(__name__)
 # yt-dlp fetches video and audio apart, as `Title.f137.mp4` + `Title.f140.m4a`,
 # and joins them at the end. The marker belongs to the part, not the title.
 FORMAT_PART = re.compile(r'\.f(?:\d{2,}|(?:hls|dash|http)-\w)[\w-]*(?=\.\w+$)')
+
+# How yt-dlp says why it gave up, plus the one warning that explains an error
+# which follows it: saved cookies that the site no longer accepts.
+_REASON = re.compile(r'^(?:ERROR: |yt-dlp: error: |WARNING: .*account cookies are no longer valid)')
+
+
+def failure_reason(lines):
+    """The lines of yt-dlp's output that say why it failed, or ''."""
+    found = [line.strip() for line in lines if _REASON.match(line.strip())]
+    return '\n'.join(dict.fromkeys(found))[:4000]
 
 
 class YtdlpDownloader:
@@ -98,14 +108,10 @@ class YtdlpDownloader:
                 print(f"[yt-dlp check] stderr: {stderr_msg[:500]}")
 
             if result.returncode != 0:
-                # Extract meaningful error message
-                if 'Unsupported URL' in stderr_msg:
-                    return {'supported': False, 'error': 'Unsupported URL'}
-                if 'Video unavailable' in stderr_msg:
-                    return {'supported': False, 'error': 'Video unavailable'}
-                if 'Private video' in stderr_msg:
-                    return {'supported': False, 'error': 'Private video'}
-                return {'supported': False, 'error': stderr_msg[:200] if stderr_msg else 'Unknown error'}
+                # yt-dlp's own words, without the warnings printed before them;
+                # backend/errors.py puts them plainly for the page
+                error = failure_reason(stderr_msg.splitlines()) or stderr_msg[:200]
+                return {'supported': False, 'error': error or 'Unknown error'}
 
             if not result.stdout.strip():
                 return {'supported': False, 'error': stderr_msg[:200] if stderr_msg else 'No output from yt-dlp'}
@@ -218,10 +224,7 @@ class YtdlpDownloader:
         """Emit status change for a specific download"""
         socketio = get_socketio()
         if socketio:
-            data = {'message_id': message_id, 'status': status}
-            if error:
-                data['error'] = error
-            socketio.emit('download:status', data)
+            socketio.emit('download:status', errors.status_payload(message_id, status, error, 'ytdlp'))
         if status == 'done':
             from backend.movie_folders import download_event
             download_event(message_id, 'done')
@@ -408,6 +411,7 @@ class YtdlpDownloader:
 
             self.processes[message_id] = process
             last_update = 0
+            said = []  # what yt-dlp gives as the reason, if it fails
 
             async for line in process.stdout:
                 line_str = line.decode('utf-8', errors='ignore').strip()
@@ -417,6 +421,8 @@ class YtdlpDownloader:
 
                 # Log all output for debugging
                 print(f"[yt-dlp] {line_str}")
+                if _REASON.match(line_str):
+                    said.append(line_str)
 
                 # Parse progress
                 progress_info = self.parse_progress(line_str)
@@ -519,7 +525,12 @@ class YtdlpDownloader:
                     metrics.record_download_completed(source, final_total_bytes, duration)
                 else:
                     # Both methods failed
+                    # yt-dlp's reason first: the fallback only knows that a
+                    # page it opened blindly had no video on it
                     error_msg = browser_result.get('error', 'Download failed (yt-dlp and browser fallback)')
+                    ytdlp_error = failure_reason(said)
+                    if ytdlp_error:
+                        error_msg = f"{ytdlp_error}{errors.FALLBACK_MARK}{error_msg}"
                     db.update_download_by_message_id(
                         message_id,
                         status='failed',
@@ -551,9 +562,9 @@ class YtdlpDownloader:
                 message_id,
                 status='failed',
                 speed=0,
-                error=str(e)
+                error=errors.reason(e)
             )
-            self.emit_status(message_id, 'failed', str(e))
+            self.emit_status(message_id, 'failed', errors.reason(e))
             metrics.record_download_failed(source, 'exception')
         finally:
             if governor:

@@ -104,6 +104,21 @@ def _resume_ytdlp(web, download, force):
     return bool(web.ytdlp_downloader.resume_download(download, web.event_loop, force=force))
 
 
+def restart_failure(download):
+    """Why resume_download() just returned False, when the handler knows."""
+    from backend.web_app import get_web_app
+    web = get_web_app()
+    if not web or source_of(download) != 'telegram':
+        return None
+    tg = web.telegram_downloader
+    if not tg or not tg.loop:
+        return 'Telegram is not connected'
+    try:
+        return getattr(tg, 'restart_errors', {}).get(int(download.get('message_id')))
+    except (TypeError, ValueError):
+        return None
+
+
 def resume_by_id(download_id: int, force: bool = False) -> bool:
     """Resume by primary key, for callers holding an id rather than a record."""
     download = get_db().get_download_by_id(download_id)

@@ -93,7 +93,7 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       },
       onStatus: (s) => {
         const dl = findDownload(s.message_id);
-        mergeById(s.message_id, { status: s.status, error: s.error || null, speed: 0 });
+        mergeById(s.message_id, { status: s.status, error: s.error || null, error_info: s.error_info ?? null, speed: 0 });
         refreshQueue();
         onStatusChange?.(s, dl);
       },

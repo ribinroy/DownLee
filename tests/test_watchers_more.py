@@ -61,7 +61,12 @@ def test_an_unreadable_limits_setting_falls_back_to_the_defaults(db):
 def web(monkeypatch):
     stub = SimpleNamespace(vps_downloader=None, telegram_downloader=None,
                            ytdlp_downloader=None, event_loop=None, emits=[])
-    stub.emit_status = lambda message_id, status: stub.emits.append((message_id, status))
+    stub.emitted_errors = []
+
+    def emit_status(message_id, status, error=None, source=None):
+        stub.emits.append((message_id, status))
+        stub.emitted_errors.append((error, source))
+    stub.emit_status = emit_status
     monkeypatch.setattr(web_base, '_web_app', stub)
     return stub
 
@@ -116,6 +121,7 @@ def test_a_handler_that_raises_on_start_fails_the_download_honestly(db, web, mon
     assert got['status'] == 'failed' and 'queue' in got['error']
     assert got['queue_position'] is None
     assert web.emits == [('id-x', 'failed')]
+    assert web.emitted_errors == [(got['error'], 'example.com')]    # the page is told why
 
 
 def test_queue_starts_run_off_the_request_thread(db, web, monkeypatch):
@@ -188,7 +194,7 @@ def test_emit_status_goes_through_the_web_app(web):
 
 
 def test_emit_status_is_quiet_without_a_web_app_or_when_the_socket_fails(monkeypatch, web):
-    def boom(message_id, status):
+    def boom(*args):
         raise ConnectionError('socket gone')
     web.emit_status = boom
     dq._emit_status('id-1', 'waiting')           # swallowed: resynced on reconnect

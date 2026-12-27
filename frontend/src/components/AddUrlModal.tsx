@@ -12,6 +12,8 @@ import { useVpsFolders } from '../hooks/useVps';
 import { useMappings } from '../hooks/useSettings';
 import { useCheckUrl } from '../hooks/useMisc';
 import { useDownloadUrl } from '../hooks/useDownloads';
+import { notify } from '../lib/notify';
+import { ErrorNotice } from './ErrorNotice';
 
 export const isMagnetLink = (s: string) => s.trim().toLowerCase().startsWith('magnet:');
 
@@ -297,7 +299,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
 
     // Start download in background
     try {
-      await downloadUrlMut.mutateAsync({
+      const res = await downloadUrlMut.mutateAsync({
         url: url.trim(),
         format_id: selectedFormat?.format_id,
         title: customFilename.trim() || checkResult.title,
@@ -305,8 +307,14 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
         filesize: selectedFormat?.filesize || checkResult.filesize,
         resolution: selectedFormat?.resolution,
       });
-    } catch {
-      // Error will be shown in the download list
+      // Refused before there was a download: no row will show why
+      if ('error_info' in res && res.error_info && !('id' in res)) {
+        notify({ type: 'error', title: res.error_info.title, message: res.error_info.hint, duration: 8000 });
+      } else if (!('id' in res) && res.error) {
+        notify({ type: 'error', title: "Couldn't start the download", message: res.error, duration: 7000 });
+      }
+    } catch (e) {
+      notify({ type: 'error', title: "Couldn't start the download", message: (e as Error).message, duration: 7000 });
     }
   };
 
@@ -430,7 +438,16 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
           {error && (
             <div className="flex items-start gap-2 p-3 bg-red-500/10 border border-red-500/30 rounded-lg">
               <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-red-400">{error}</p>
+              {checkResult ? (
+                <ErrorNotice
+                  error={error}
+                  info={checkResult.error_info}
+                  unlocked={showSecured}
+                  onRetry={() => doCheck(url)}
+                  retryLabel="Check again"
+                  onLeave={handleClose}
+                />
+              ) : <p className="text-sm text-red-400">{error}</p>}
             </div>
           )}
 

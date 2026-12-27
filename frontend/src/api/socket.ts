@@ -1,5 +1,5 @@
 import { io, Socket } from 'socket.io-client';
-import type { Download, Stats } from '../types';
+import type { Download, ErrorInfo, Stats } from '../types';
 import type { DiskHoldEvent } from './diskGuard';
 
 const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : window.location.origin;
@@ -19,6 +19,7 @@ export interface StatusUpdate {
   message_id: string;  // String to avoid JS precision loss
   status: Download['status'];
   error?: string;
+  error_info?: ErrorInfo;
 }
 
 export interface DeletedUpdate {

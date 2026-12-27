@@ -96,6 +96,7 @@ Main Thread
 |  |- bandwidth.py                  # Download speed limit: schedule + the token bucket every local download pays into
 |  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
 |  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
+|  |- errors.py                     # Raw yt-dlp/Telegram/VPS errors -> plain words + the button that fixes them
 |  |- disk_guard.py                 # Low-disk protection: free-space survey + ledger the queue decides with
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
 |  |- duplicates.py                 # Duplicate finder: staged scan (size, edges, full hash) + checked delete
@@ -129,6 +130,7 @@ Main Thread
 |     '- components/
 |        |- Layout.tsx              # Header, shared downloads state, secured toggle
 |        |- DownloadItem.tsx        # Download list item (progress, thumbnails, actions)
+|        |- ErrorNotice.tsx         # Why it failed: plain words, the fix, the original under Details
 |        |- AddUrlModal.tsx         # URL download dialog (formats + magnet handoff)
 |        |- GlobalAdd.tsx           # Mounted by Layout: floating + / queue / VPS buttons, Ctrl+V a link, drop a .torrent - on every page
 |        |- SourcesSettings.tsx     # Per-source specs (folder/quality/hidden)
@@ -254,7 +256,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `GET /api/downloads/<id>/files` - The files inside a VPS pull and how far each is locally: `{source: live|vps|local, is_dir, error, files: [{path, size, local_size, state: done|downloading|partial|pending|on_disk}]}` (`VpsDownloader.file_listing()`). A running transfer answers from its own plan (`self.plans`, which knows the file being written); otherwise the plan is rebuilt over the pooled SFTP session; with the VPS unreachable only the local side is listed (`on_disk`). `_plan()` is shared with the transfer itself, so the view and the pull can't disagree about where a file lands. **Rename rules apply differently per pull** - a single-file pull renames the file, a folder pull only its top folder - so a file pulled on its own first sits under its renamed name (`ep 01.mkv`) while the folder pull looks for `ep.01.mkv`. `existing_variant()` (`web_app/helpers.py`) resolves that: for a folder pull's files (and the torrent details' on-disk check) a missing path falls back to the renamed name if that exists, so the copy already there counts as done - or is resumed - instead of being fetched again beside it. UI: a "N files" link on a VPS row with `file_count > 1` opens `TransferFilesModal` (unfinished files first, filter box past 8, polled every 3s while downloading); `download:files` `{message_id, file_count}` tells the list as soon as a pull has counted its files
 - `POST /api/downloads/<id>/files/status` - `{paths, status: 'paused'|'skipped'|null}` -> `{file_status, status, restarted: started|waiting|null}`; `status` is required (null clears). Saved on the record and applied live (`VpsDownloader.set_files_status()` edits the dict the running transfer reads): marking the file being written raises `_FileSkipped` from the progress callback, so its bytes are kept and the transfer moves to the next file. The transfer runs in **passes**, so a file cleared after its turn went by is fetched by the next pass. **Paused vs skipped**: a paused file holds the pull back - when every file still missing is paused, the pull itself is `paused`; a skipped file is left out - it doesn't count toward `total_bytes`/progress, and a pull whose only missing files are skipped finishes `done`. Missing files that nobody marked make it `stopped`, since that wasn't the user's call. For a pull that isn't running, the route settles its status from what is left (`remaining()`, which needs the VPS side; out of reach, the status is left alone): skipping the last missing file marks it `done`, pausing it marks it `paused`. `paused` is never auto-resumed (watchdog), like a paused Telegram download. Clearing a file of a stopped/failed/paused/done pull restarts it through `_restart_vps_pull()` (`admit_existing()` + `resume_download()`, the retry button's path). The row's Resume on a paused VPS pull (`/api/resume`) and the queue's `resume_all()` clear the **paused** entries first - resuming the pull means resuming its files, or it would start and pause again at once - while skipped files stay skipped. UI: the modal's Action column - ⏸/▶ and ⏭ skip per unfinished file, ↺ to include a skipped one again, and 👁 on a finished file (`local_path` in the listing): a video plays in `VideoPlayerModal` via the explorer's stream route, anything else opens in the file explorer with the file selected. Pause/skip buttons are hidden when only the local side could be listed; view still works
 - `GET /api/downloads/<id>/rename` - what a rename would touch: `{name, ext, is_dir, path, folder, sidecars}`, or the reason it can't be done (404/409/403). `POST` `{name}` - rename it on disk and in the list -> `{renamed, download, path, folder, sidecars, note}` (see *Renaming a download*)
-- `POST /api/retry` - Restart a failed/stopped download from the bytes on disk (via `backend/resume.py`; 400/404/500 carry the reason)
+- `POST /api/retry` - Restart a failed/stopped download from the bytes on disk (via `backend/resume.py`; 400/404/500 carry the reason, plus `error_info` when it is known)
 - `POST /api/stop` - Stop active download
 - `POST /api/pause` / `POST /api/resume` - Telegram only
 - `POST /api/delete` - Soft delete
@@ -273,7 +275,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/settings/rename-rules/apply` - `{dry_run}`; defaults to a dry run returning the full before/after plan
 
 ### URL Downloads (yt-dlp)
-- `POST /api/url/check` - Check URL & get available formats
+- `POST /api/url/check` - Check URL & get available formats; unsupported -> `{supported: false, error, error_info?}` (see *Error explanations*)
 - `POST /api/url/download` - Start download with format selection
 - `POST /api/jobs/ytdlp-version` / `POST /api/jobs/ytdlp-upgrade`
 
@@ -550,7 +552,7 @@ so every device sees one shared history.
 - `download:progress` - Progress update (throttled to 1/sec)
   - `{message_id, progress, downloaded_bytes, total_bytes, speed, pending_time}`
 - `download:status` - Status change (downloading -> done/failed/stopped)
-  - `{message_id, status, error?}`
+  - `{message_id, status, error?, error_info?}`
 - `download:deleted` - Soft delete notification
 - `download:renamed` - A download's file was renamed (list, explorer, or the rename rules' apply): `{id, message_id, file, subfolder?, file_deleted?, theme?}`, matched by `id`; `{bulk: true, count}` when a renamed folder moved more than 50 - refetch
 - `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
@@ -582,6 +584,43 @@ All config via `.env` file at project root (loaded by python-dotenv):
 | `THUMB_WORKERS` | cores - 1 (max 4) | Explorer thumbnail generation pool width |
 | `TORRENT_WATCH` | `1` | Run the torrent watcher thread (stop seeding on completion) |
 | `TORRENT_WATCH_INTERVAL` | `30` | Seconds between torrent-client polls |
+
+## Error explanations
+
+`backend/errors.py` turns the errors yt-dlp, Telethon and paramiko raise into
+`error_info`: `{code, title, hint, action: {kind, label, tab?} | null}`. One
+ordered table (`RULES`), **first match wins**, so a specific cause goes above the
+generic one its message also contains. A message no rule matches has no
+`error_info` and is shown exactly as it is: a wrong cause is worse than a cryptic
+line. Messages that name two causes themselves ("deleted or geo-restricted") are
+left alone too (`_UNDECIDED`).
+
+- **Computed when read, never stored.** `annotate()` stamps rows
+  (`_annotate_downloads`), `status_payload()` builds every `download:status`
+  event, `with_info()` wraps API answers, `in_words()` is one line for a Telegram
+  message. `downloads.error` keeps the raw text, so a new rule also explains old
+  failures. All of them send the text through `clean()`, which cuts credentials.
+- **A `failed` event must carry its error**: the page replaces the row's error
+  with whatever the event says, nothing included.
+- **Matching** runs on `_subject()`: links, quoted absolute paths, yt-dlp's
+  `[site] id:` prefix and "Attempt n/m failed:" are cut out first, as they are
+  somebody else's words. Rules can be limited to one handler (`sources`).
+- **yt-dlp's own reason is kept**: `failure_reason()` collects its `ERROR:` lines
+  (and the "cookies are no longer valid" warning); when the browser fallback fails
+  too, its error is appended after `FALLBACK_MARK` and never explained.
+- A refused restart says why through `resume.restart_failure()` (Telegram's
+  `restart_errors`), and the row gets its previous error back.
+- **Actions** are resolved by `hooks/useErrorAction.ts`: `settings` (a tab),
+  `upgrade_ytdlp` (as hidden as the Jobs tab), `retry`, `quality` (opens the add
+  dialog through `lib/addUrl.ts`). One that leads nowhere - no such handler here,
+  or a settings tab hidden while locked - is no button. So **a hint never names a
+  settings tab**; only the button does.
+- UI: `components/ErrorNotice.tsx` on the row (failed: red, with the fix; another
+  status: a grey note about an earlier attempt; done: nothing) and in the add
+  dialog; toasts carry the title and the button (`ToastData.action`).
+- **Adding a rule**: take the message from the library's source or real output, and
+  add it whole to `tests/test_errors.py`, with a lookalike that must not match.
+- Not covered: theme-song, file-explorer and VPS-page errors.
 
 ## Network Watchdog & Resume
 

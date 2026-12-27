@@ -135,12 +135,14 @@ class WebApp(
             print("Client disconnected")
 
     def _annotate_downloads(self, downloads, vps_folders=None):
-        """Stamp each download with computed `hidden` and `dest_folder` from
+        """Stamp each download with its error in plain words (backend/errors.py)
+        and with computed `hidden` and `dest_folder` from
         the per-source mappings and per-VPS-watchfolder specs. Computed at
         query time so spec changes apply to existing downloads too.
 
         `vps_folders` overrides the watched folders consulted - used to ask
         "what would be hidden without this folder" before removing one."""
+        from backend.errors import annotate
         db = get_db()
         maps = {m['downloaded_from']: m for m in db.get_all_download_type_maps()}
         if vps_folders is None:
@@ -167,6 +169,7 @@ class WebApp(
                     hidden = hidden or bool(best.get('is_secured'))
             d['hidden'] = hidden
             d['dest_folder'] = folder
+            annotate(d)
         return downloads
 
     def get_downloads_data(self, search='', filter_type='all', sort_by='created_at', sort_order='desc',
@@ -347,11 +350,13 @@ class WebApp(
         stats = self.get_stats()
         self.socketio.emit('stats', stats)
 
-    def emit_status(self, message_id, status: str):
-        """Emit status change for a specific download"""
+    def emit_status(self, message_id, status: str, error=None, source=None):
+        """Emit status change for a specific download. `error` (with the
+        download's source) goes along, since a page drops the old one."""
+        from backend.errors import status_payload
         # Ensure message_id is sent as string to avoid JS precision loss
         msg_id_str = str(message_id) if message_id else None
-        self.socketio.emit('download:status', {'message_id': msg_id_str, 'status': status})
+        self.socketio.emit('download:status', status_payload(msg_id_str, status, error, source))
         # Also emit updated stats
         self.emit_stats()
 

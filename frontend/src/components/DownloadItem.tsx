@@ -33,6 +33,8 @@ import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { TransferFilesModal } from './TransferFilesModal';
 import { RenameDownloadModal } from './RenameDownloadModal';
+import { ErrorNotice } from './ErrorNotice';
+import { openAddUrl } from '../lib/addUrl';
 import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
@@ -46,6 +48,8 @@ interface DownloadItemProps {
   onPause: (message_id: string) => void;
   onResume: (message_id: string) => void;
   onDelete: (message_id: string, deleteFile?: boolean) => void;
+  /** Secured view unlocked - an error may point at a hidden settings tab. */
+  showSecured?: boolean;
 }
 
 // Known platform colors (using short names without TLD)
@@ -232,7 +236,7 @@ function parseAuthor(author: string | null): { displayName: string; tooltip: str
   return { displayName: author, tooltip: author };
 }
 
-export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onDelete }: DownloadItemProps) {
+export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onDelete, showSecured = false }: DownloadItemProps) {
   const [confirmAction, setConfirmAction] = useState<'stop' | 'delete' | null>(null);
   // A VPS folder pull (multi-file torrent): its files open in a modal
   const multiFile = download.downloaded_from === 'vps' && (download.file_count ?? 0) > 1;
@@ -485,7 +489,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       {/* Content */}
       <div className="relative z-10">
       {/* Mobile layout: stacked */}
-      <div className="flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4">
+      <div className={`flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 ${download.error && download.status !== 'done' ? 'sm:flex-wrap' : ''}`}>
         {/* Top row on mobile: Icon + Title + Status */}
         <div className="flex items-start gap-3 sm:contents">
           {/* Source Icon + Resolution */}
@@ -597,23 +601,13 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 )}
                 {/* Label chip lives in the progress header while a bar is shown */}
                 {!showProgressBar && labelChip}
-                {download.error && (
-                  <div className="group relative">
-                    <span className="text-red-400 truncate">
-                      {download.error}
-                    </span>
-                    <div className="absolute top-full left-0 mt-1 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-normal pointer-events-none z-50 max-w-xs">
-                      {download.error}
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
           </div>
         </div>
 
         {/* Mobile: Progress bar */}
-        <div className="sm:hidden">
+        <div className="empty:hidden sm:hidden">
           {showProgressBar && (
             <div className="mb-2">
               <div className="flex justify-between text-xs text-slate-400 mb-1">
@@ -635,12 +629,24 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               {labelChip}
             </div>
           )}
-          {download.error && (
-            <div className="text-xs text-red-400 truncate mb-2">
-              {download.error}
-            </div>
-          )}
         </div>
+
+        {/* Why it failed. Under the status on a phone, a full-width line below
+            everything on a desktop. A finished download's earlier attempts are
+            nobody's concern any more. */}
+        {download.error && download.status !== 'done' && (
+          <div className={`min-w-0 rounded-lg border px-3 py-2 sm:order-last sm:basis-full ${
+            download.status === 'failed' ? 'border-red-500/25 bg-red-500/5' : 'border-slate-700/60 bg-slate-800/40'}`}>
+            <ErrorNotice
+              error={download.error}
+              info={download.error_info}
+              unlocked={showSecured}
+              past={download.status !== 'failed'}
+              onRetry={() => onRetry(download.id)}
+              onQuality={download.url ? () => openAddUrl(download.url!) : undefined}
+            />
+          </div>
+        )}
 
         {/* Desktop: Right side content */}
         <div className="hidden sm:flex flex-col items-end gap-2">

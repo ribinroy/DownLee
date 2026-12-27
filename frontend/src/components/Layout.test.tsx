@@ -9,12 +9,14 @@ import { makeQueryClient } from '../test/queryWrapper';
 import { makeDownload, makeStats } from '../test/fixtures';
 import { captureToasts } from '../test/toasts';
 import { Layout, useLayoutContext } from './Layout';
-import type { DownloadsResponse } from '../types';
+import { ApiError } from '../api/apiError';
+import type { DownloadsResponse, ErrorInfo } from '../types';
 
 vi.mock('../api', () => ({
   fetchDownloads: vi.fn(), fetchStats: vi.fn(), fetchAuthors: vi.fn(),
   fetchVpsConfig: vi.fn(), fetchVpsFolders: vi.fn(),
   retryDownload: vi.fn(), stopDownload: vi.fn(), pauseDownload: vi.fn(), resumeDownload: vi.fn(), deleteDownload: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(async () => []), upgradeYtdlp: vi.fn(),
 }));
 vi.mock('../api/socket', () => ({ connectSocket: vi.fn(), disconnectSocket: vi.fn() }));
 vi.mock('../api/diskGuard', () => ({ fetchDiskGuard: vi.fn(async () => ({ enabled: true, min_free: 0, default_min_free: 0, disks: [] })), saveDiskGuard: vi.fn() }));
@@ -342,6 +344,28 @@ describe('Layout - the outlet context', () => {
       expect(await screen.findByText('Retry failed')).toBeInTheDocument();
       expect(screen.getByText('Nothing to resume')).toBeInTheDocument();
       expect(api.retryDownload).toHaveBeenCalledWith(1);
+    } finally { captured.stop(); }
+  });
+
+  it('a failure and a refused resume say why, with the button that fixes it', async () => {
+    const captured = captureToasts();
+    try {
+      vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
+      const known = (action: ErrorInfo['action']): ErrorInfo => ({ code: 'c', title: 'Signed out', hint: 'Sign in again.', action });
+      vi.mocked(api.resumeDownload).mockRejectedValue(new ApiError('raw', known({ kind: 'settings', tab: 'telegram', label: 'Telegram settings' })));
+      renderLayout();
+      await waitFor(() => expect(screen.getByTestId('files')).toHaveTextContent('clip.mkv'));
+      act(() => { handlers().onStatus({ message_id: 'm1', status: 'failed', error: 'raw', error_info: known({ kind: 'retry', label: 'Retry' }) }); });
+      expect(await screen.findByText('Signed out: clip.mkv')).toBeInTheDocument();
+      vi.mocked(api.retryDownload).mockResolvedValue(undefined);
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+      await waitFor(() => expect(api.retryDownload).toHaveBeenCalledWith(1));
+
+      fireEvent.click(screen.getByText('resume'));
+      expect(await screen.findByText('Signed out. Sign in again.')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Telegram settings' }));
+      expect(screen.getByTestId('location')).toHaveTextContent('/settings/telegram');
+      expect(captured.titles()).toEqual(['Download Failed', 'Resume failed']);
     } finally { captured.stop(); }
   });
 
