@@ -1599,16 +1599,44 @@ export async function getYtdlpVersion(): Promise<{ version: string | null; error
   return response.json();
 }
 
-export async function upgradeYtdlp(): Promise<{ old_version?: string; new_version?: string; upgraded?: boolean; error?: string }> {
+export interface YtdlpUpdate {
+  running: boolean;
+  phase: 'checking' | 'preparing' | 'waiting' | 'installing' | 'verifying' | 'rolling_back' | null;
+  /** The version being installed. */
+  target: string | null;
+  /** yt-dlp processes it waits for, in phase `waiting`. */
+  waiting_for: number;
+  last: {
+    status: 'updated' | 'current' | 'skipped' | 'postponed' | 'offline' | 'rolled_back' | 'rollback_failed' | 'failed' | 'interrupted';
+    message: string; from: string | null; to: string | null; at: string;
+  } | null;
+  last_update: { from: string | null; to: string; at: string } | null;
+  /** A version that didn't work here: left alone until a newer one is out. */
+  skipped: { version: string; reason: string; at: string } | null;
+}
+
+export async function fetchYtdlpUpdate(): Promise<YtdlpUpdate> {
+  const response = await authFetch(`/api/jobs/ytdlp-update`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as { error?: string }).error || 'Failed to load the yt-dlp update');
+  return data as YtdlpUpdate;
+}
+
+/** Starts an update and answers at once; `started` is false when one was
+ *  already running. */
+export async function upgradeYtdlp(retrySkipped = false): Promise<YtdlpUpdate & { started: boolean }> {
   const response = await authFetch(`/api/jobs/ytdlp-upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ retry_skipped: retrySkipped }),
   });
   if (response.status === 401) {
     clearToken();
     window.location.reload();
   }
-  return response.json();
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as { error?: string }).error || 'Failed to update yt-dlp');
+  return data as YtdlpUpdate & { started: boolean };
 }
 
 // --- Media tokens -----------------------------------------------------------

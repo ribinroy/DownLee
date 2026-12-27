@@ -82,14 +82,16 @@ describe('cookies and yt-dlp', () => {
     await waitFor(() => expect(result.current.v.data?.version).toBe('2026.01.01'));
   });
 
-  it('saving cookies refreshes them; upgrading refreshes the version', async () => {
+  it('saving cookies refreshes them; starting an upgrade shows it running at once', async () => {
     vi.mocked(api.saveCookies).mockResolvedValue({ status: 'ok' });
-    vi.mocked(api.upgradeYtdlp).mockResolvedValue({ upgraded: true });
+    const state = { started: true, running: true, phase: 'checking' } as Awaited<ReturnType<typeof api.upgradeYtdlp>>;
+    vi.mocked(api.upgradeYtdlp).mockResolvedValue(state);
     const s = await runMutation(useSaveCookies, 'cookie-text');
     expect(api.saveCookies).toHaveBeenCalledWith('cookie-text');
     expect(s.invalidate).toHaveBeenCalledWith({ queryKey: qk.cookies() });
-    const u = await runMutation(useUpgradeYtdlp, undefined);
-    expect(u.invalidate).toHaveBeenCalledWith({ queryKey: qk.ytdlpVersion() });
+    const u = await runMutation(useUpgradeYtdlp, true);
+    expect(api.upgradeYtdlp).toHaveBeenCalledWith(true);
+    expect(u.client.getQueryData(qk.ytdlpUpdate())).toEqual(state);
   });
 
   it('a thumbnail sync touches no cache', async () => {

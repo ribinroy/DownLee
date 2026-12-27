@@ -103,16 +103,18 @@ export function JobSchedule({
           <p className="text-[11px] text-slate-500">Next run: {when(schedule.next_run)}</p>
         )}
         {schedule?.last_run && (
-          <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+          <p className="text-[11px] text-slate-500 flex items-start gap-1.5">
             {schedule.last_status === 'error'
-              ? <AlertCircle className="w-3 h-3 text-red-400 shrink-0" />
-              : <CheckCircle className="w-3 h-3 text-green-400 shrink-0" />}
-            Last run: {when(schedule.last_run)}
-            {schedule.last_summary && (
-              <span className={schedule.last_status === 'error' ? 'text-red-400' : ''}>
-                — {schedule.last_summary}
-              </span>
-            )}
+              ? <AlertCircle className="mt-0.5 w-3 h-3 text-red-400 shrink-0" />
+              : <CheckCircle className="mt-0.5 w-3 h-3 text-green-400 shrink-0" />}
+            <span className="min-w-0 break-words">
+              Last run: {when(schedule.last_run)}
+              {schedule.last_summary && (
+                <span className={schedule.last_status === 'error' ? 'text-red-400' : ''}>
+                  {' '}— {schedule.last_summary}
+                </span>
+              )}
+            </span>
           </p>
         )}
       </div>

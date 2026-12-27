@@ -50,6 +50,7 @@ from pathlib import Path
 from backend import media_servers
 from backend.heartbeat import describe
 from backend.utils import find_tool, ytdlp_tool_args
+from backend.ytdlp_gate import gate
 
 logger = logging.getLogger(__name__)
 
@@ -438,6 +439,34 @@ def _tail(text: str, lines: int = 6) -> str:
     return '\n'.join(kept[-lines:])
 
 
+# While yt-dlp itself is being updated a theme waits: a minute as a rule, a few
+# when the new version has to be rolled back.
+THEME_GATE_WAIT = 900
+
+
+def theme_match(skip=()) -> str:
+    """Which search results are taken: the right length, and none of `skip`."""
+    return (f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}'
+            + ''.join(f" & id != '{vid}'" for vid in skip))
+
+
+def theme_args(folder) -> list:
+    """yt-dlp's options for a theme, which an update tries the new version
+    with too (backend/ytdlp_update.py)."""
+    return [
+        '--max-downloads', '1', '--no-playlist', '--no-mtime',
+        '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+        *ytdlp_tool_args(), '--socket-timeout', '30',
+        '--print', f'after_move:{_PICKED}',
+        '--print', f'after_move:{_HEATMAP}',
+        '-o', str(Path(folder) / 'theme.%(ext)s'),
+    ]
+
+
+def search_args() -> list:
+    return ['--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30', *ytdlp_tool_args()]
+
+
 def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict = None,
                 skip_ids=None, url: str = None) -> str:
     """Download the theme of the movie in `movie_dir` as `theme.mp3`.
@@ -472,8 +501,6 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
         return 'no_title'
 
     skip = [vid for vid in (skip_ids or []) if vid and re.fullmatch(r'[\w-]+', vid)]
-    match = f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}'
-    match += ''.join(f" & id != '{vid}'" for vid in skip)
     if skip:
         detail['skipped_videos'] = len(skip)
 
@@ -483,18 +510,11 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
     # runs as its own user) then fails to read it and drops its watcher.
     os.chmod(tmp, 0o755)
     try:
-        source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', match]
-        cmd = [
-            _ytdlp_path(), *source,
-            '--max-downloads', '1', '--no-playlist', '--no-mtime',
-            '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-            *ytdlp_tool_args(), '--socket-timeout', '30',
-            '--print', f'after_move:{_PICKED}',
-            '--print', f'after_move:{_HEATMAP}',
-            '-o', str(tmp / 'theme.%(ext)s'),
-        ]
+        source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', theme_match(skip)]
+        cmd = [_ytdlp_path(), *source, *theme_args(tmp)]
         try:
-            result = _run(cmd, THEME_TIMEOUT)
+            with gate.use(THEME_GATE_WAIT):
+                result = _run(cmd, THEME_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             logger.warning(f"[theme] yt-dlp could not run for {movie_dir}: {e}")
             detail['error'] = str(e)
@@ -534,11 +554,10 @@ def search_themes(query: str, limit: int = SEARCH_RESULTS) -> list:
     query = (query or '').strip()
     if not query:
         raise ValueError('Nothing to search for')
-    cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}',
-           '--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30',
-           *ytdlp_tool_args()]
+    cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}', *search_args()]
     try:
-        result = _run(cmd, 90)
+        with gate.use():
+            result = _run(cmd, 90)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f'yt-dlp could not run: {e}')
     out = []

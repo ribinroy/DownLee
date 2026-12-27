@@ -31,6 +31,7 @@ export const qk = {
   cookies: () => ['cookies'] as const,
   hiddenSettingsTabs: () => ['settings', 'hidden-tabs'] as const,
   ytdlpVersion: () => ['ytdlp', 'version'] as const,
+  ytdlpUpdate: () => ['ytdlp', 'update'] as const,
   jobSchedules: () => ['jobs', 'schedules'] as const,
   users: () => ['users'] as const,
   botQueries: () => ['bot', 'queries'] as const,

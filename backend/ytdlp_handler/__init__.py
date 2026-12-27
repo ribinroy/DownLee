@@ -18,6 +18,7 @@ from backend import metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.utils import ytdlp_tool_args
 from backend.bandwidth import limiter
+from backend.ytdlp_gate import gate
 from backend.ytdlp_governor import YtdlpGovernor
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,7 @@ class YtdlpDownloader:
     def __init__(self, download_tasks):
         self.download_tasks = download_tasks
         self.processes = {}  # Track running yt-dlp processes by message_id
+        self._leaving = set()
 
     def get_domain(self, url: str) -> str:
         """Extract site name from URL (e.g., youtube.com -> youtube)"""
@@ -88,25 +90,53 @@ class YtdlpDownloader:
             return ['--cookies', self.COOKIES_FILE]
         return []
 
+    # The options themselves, apart from the link and the user's own cookies:
+    # an update of yt-dlp tries the new version with exactly these
+    # (backend/ytdlp_update.py).
+
+    @staticmethod
+    def check_args() -> list:
+        return [
+            '--dump-json',
+            '--no-download',
+            '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
+            *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
+        ]
+
+    @staticmethod
+    def download_args(output_template: str) -> list:
+        return [
+            '--newline',  # Output progress on new lines
+            '-c',  # Continue/resume partial downloads
+            '-o', output_template,
+            '--no-mtime',  # Don't set file modification time
+            '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
+            *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
+            # Without a socket timeout a dropped uplink leaves the read
+            # blocking on a dead socket: no output, no error, a download
+            # that just sits at 47% forever. Fail the read instead and let
+            # yt-dlp's own retries ride out a short blip; a longer one
+            # exits and the network watchdog picks it back up.
+            '--socket-timeout', '30',
+            '--retries', '10',
+            '--fragment-retries', '10',
+            '--retry-sleep', '5',
+        ]
+
     def check_url(self, url: str) -> dict:
         """Check if URL is supported by yt-dlp and get video info with available formats"""
         try:
-            cmd = [
-                self.YTDLP_PATH,
-                '--dump-json',
-                '--no-download',
-                '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
-            ]
+            cmd = [self.YTDLP_PATH, *self.check_args()]
             cmd.extend(self._get_cookie_args())
             cmd.append(url)
 
-            result = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=60
-            )
+            with gate.use():
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=60
+                )
 
             stderr_msg = result.stderr.strip()
             if stderr_msg:
@@ -375,28 +405,13 @@ class YtdlpDownloader:
             print(f"[yt-dlp] No custom title, using yt-dlp title")
 
         governor = None
+        process = None
+        entered = False
         try:
             print(f"[yt-dlp] Output dir: {output_dir}")
 
             # Build command with optional format selection
-            cmd = [
-                self.YTDLP_PATH,
-                '--newline',  # Output progress on new lines
-                '-c',  # Continue/resume partial downloads
-                '-o', output_template,
-                '--no-mtime',  # Don't set file modification time
-                '--extractor-args', 'generic:impersonate',  # Cloudflare bypass
-                *ytdlp_tool_args(),  # node + ffmpeg by absolute path (the service PATH is venv-only)
-                # Without a socket timeout a dropped uplink leaves the read
-                # blocking on a dead socket: no output, no error, a download
-                # that just sits at 47% forever. Fail the read instead and let
-                # yt-dlp's own retries ride out a short blip; a longer one
-                # exits and the network watchdog picks it back up.
-                '--socket-timeout', '30',
-                '--retries', '10',
-                '--fragment-retries', '10',
-                '--retry-sleep', '5',
-            ]
+            cmd = [self.YTDLP_PATH, *self.download_args(output_template)]
 
             # Add cookies for authentication/Cloudflare bypass
             cmd.extend(self._get_cookie_args())
@@ -405,6 +420,10 @@ class YtdlpDownloader:
             if format_id and format_id != 'best':
                 # Request specific format + best audio, or just the format if it has audio
                 cmd.extend(['-f', self.format_selector(format_id, record.get('format_height'))])
+
+            # Not while yt-dlp itself is being updated (backend/ytdlp_gate.py)
+            await gate.enter()
+            entered = True
 
             # Its share of the download speed limit (backend/ytdlp_governor.py)
             governor = YtdlpGovernor(message_id)
@@ -498,6 +517,8 @@ class YtdlpDownloader:
                     return
 
             await process.wait()
+            gate.leave()  # what follows (the browser fallback) isn't yt-dlp
+            entered = False
             print(f"[yt-dlp] Process exited with code: {process.returncode}")
 
             if process.returncode == 0:
@@ -571,10 +592,30 @@ class YtdlpDownloader:
             self.emit_status(message_id, 'failed', str(e))
             metrics.record_download_failed(source, 'exception')
         finally:
+            if entered:
+                self._leave_when_ended(process)
             if governor:
                 await governor.close()
             self.processes.pop(message_id, None)
             self.download_tasks.pop(message_id, None)
+
+    def _leave_when_ended(self, process):
+        """A download that ends early (stopped, or already on disk) can leave
+        its process running for another moment, and it counts until it's gone."""
+        if process is None or process.returncode is not None:
+            gate.leave()
+            return
+
+        async def wait():
+            try:
+                await asyncio.wait_for(process.wait(), 60)
+            except asyncio.TimeoutError:
+                logger.warning("yt-dlp process %s is still running after its download ended", process.pid)
+            finally:
+                gate.leave()
+        task = asyncio.ensure_future(wait())
+        self._leaving.add(task)  # the loop itself only keeps a weak reference
+        task.add_done_callback(self._leaving.discard)
 
     def start_download(self, url: str, loop, format_id: str = None, title: str = None, ext: str = None, filesize: int = None, resolution: str = None, author: str = None, start_at: datetime = None) -> dict:
         """Start a new download and return the download info. With `start_at`

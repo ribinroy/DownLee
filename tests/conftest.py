@@ -223,6 +223,28 @@ def media_worker(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def ytdlp_env(monkeypatch, tmp_path):
+    """Nothing may ever update the yt-dlp this checkout really uses: it looks
+    in an empty folder, pip is refused, and starting an update (the job is on
+    by default, so any scheduler tick can) is only recorded."""
+    from types import SimpleNamespace
+    from backend import ytdlp_update
+    from backend.ytdlp_gate import gate
+
+    def no_pip(self, *args, **kw):
+        raise AssertionError(f'unexpected pip call: {args}')
+    env = SimpleNamespace(starts=[], real_start=ytdlp_update.start, real_pip=ytdlp_update.Installation._pip,
+                          venv=tmp_path / 'ytdlp-venv')
+    monkeypatch.setattr(ytdlp_update, '_installation',
+                        lambda: ytdlp_update.Installation(env.venv / 'bin' / 'yt-dlp'))
+    monkeypatch.setattr(ytdlp_update.Installation, '_pip', no_pip)
+    monkeypatch.setattr(ytdlp_update, 'start', lambda **kw: env.starts.append(kw) or True)
+    yield env
+    inside, gate._inside, gate._closed = gate._inside, 0, False
+    assert not inside, 'a yt-dlp run never left the gate'
+
+
+@pytest.fixture(autouse=True)
 def _reset_speed_limiter():
     """The speed limiter is process-global and caches its settings, which
     would otherwise carry one test's limit into the next one's downloads."""
