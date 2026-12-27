@@ -609,6 +609,13 @@ describe('VRVideoPlayer - the headset', () => {
 });
 
 describe('VRVideoPlayer - looking around by moving the device', () => {
+  // The sensor is only used while the video plays
+  const play = (video: HTMLVideoElement, on = true) => act(() => {
+    Object.defineProperty(video, 'paused', { configurable: true, value: !on });
+    video.dispatchEvent(new Event(on ? 'play' : 'pause'));
+  });
+  const phone = () => vi.spyOn(window, 'matchMedia').mockImplementation(q => ({ matches: q === '(pointer: coarse)' }) as MediaQueryList);
+  const settle = () => act(async () => { await Promise.resolve(); });
   type Reading = [alpha: number | null, beta: number | null, gamma: number | null];
   const sensor = (over: object = {}) => {
     vi.stubGlobal('DeviceOrientationEvent', over);
@@ -627,12 +634,14 @@ describe('VRVideoPlayer - looking around by moving the device', () => {
   };
   const latest = (fn: ReturnType<typeof vi.fn>) => fn.mock.lastCall![0] as GyroControl | null;
   const turnOn = async (fn: ReturnType<typeof vi.fn>) => { await act(async () => { latest(fn)!.toggle(); }); };
+  beforeEach(() => localStorage.clear());
   afterEach(() => { vi.unstubAllGlobals(); });
 
   it('is offered once a real reading arrives, and never for a flat video', () => {
     sensor();
     const onGyro = vi.fn();
-    const { rerender, props } = renderPlayer({ onGyro });
+    const { rerender, props, video } = renderPlayer({ onGyro });
+    play(video);
     move(null, null, null);
     expect(latest(onGyro)).toBeNull();
     move(10, 90, 0);
@@ -644,12 +653,14 @@ describe('VRVideoPlayer - looking around by moving the device', () => {
   it('starts from the view there is, follows the phone, adds a drag, and hands back to the drag controls', async () => {
     sensor();
     const onGyro = vi.fn();
-    renderPlayer({ onGyro });
+    const { video } = renderPlayer({ onGyro });
+    play(video);
     move(200, 70, 0);
     await turnOn(onGyro);
     expect(latest(onGyro)!.active).toBe(true);
-    expect(controls().enabled).toBe(false);
+    expect(controls().enabled).toBe(true);     // until there is a reading
     move(200, 90, 0);
+    expect(controls().enabled).toBe(false);
     expect(look().yaw).toBeCloseTo(0);
     expect(look().pitch).toBeCloseTo(0);
     move(230, 90, 0);
@@ -676,7 +687,8 @@ describe('VRVideoPlayer - looking around by moving the device', () => {
   it('keeps the drag controls off across VR projections, and leaves a flat video alone', async () => {
     sensor();
     const onGyro = vi.fn();
-    const { rerender, props } = renderPlayer({ onGyro });
+    const { rerender, props, video } = renderPlayer({ onGyro });
+    play(video);
     move(0, 90, 0);
     await turnOn(onGyro);
     move(0, 90, 0);
@@ -690,8 +702,82 @@ describe('VRVideoPlayer - looking around by moving the device', () => {
     // The straight-ahead reset came after the hand-back
     expect(controls().reset).toHaveBeenCalledTimes(1);
     rerender(<VRVideoPlayer {...props} projection="360-mono" />);
+    move(0, 90, 0);
     expect(controls().enabled).toBe(false);
     expect(latest(onGyro)!.active).toBe(true);
+  });
+
+  it('on a phone it follows by itself, in mono too, unless it was switched off there', async () => {
+    sensor();
+    phone();
+    const onGyro = vi.fn();
+    const first = renderPlayer({ onGyro, projection: '180-mono' });
+    play(first.video);
+    move(0, 90, 0);
+    await settle();
+    expect(latest(onGyro)!.active).toBe(true);
+    move(0, 90, 0);
+    move(30, 90, 0);
+    expect(look().yaw).toBeCloseTo(30);
+    await turnOn(onGyro);                      // off
+    first.unmount();
+
+    play(renderPlayer({ onGyro }).video);
+    move(0, 90, 0);
+    await settle();
+    expect(latest(onGyro)).toMatchObject({ active: false });
+  });
+
+  it('listens to the sensor only while a VR video plays', async () => {
+    sensor();
+    phone();
+    const live = new Set<unknown>();
+    const { addEventListener: add, removeEventListener: remove } = window;
+    vi.spyOn(window, 'addEventListener').mockImplementation((type: string, fn: unknown, o?: unknown) => {
+      if (type === 'deviceorientation') live.add(fn);
+      add.call(window, type, fn as EventListener, o as boolean);
+    });
+    vi.spyOn(window, 'removeEventListener').mockImplementation((type: string, fn: unknown, o?: unknown) => {
+      if (type === 'deviceorientation') live.delete(fn);
+      remove.call(window, type, fn as EventListener, o as boolean);
+    });
+    const listening = () => live.size;
+    const { rerender, props, video, unmount } = renderPlayer({ projection: 'flat' });
+    play(video);
+    expect(listening()).toBe(0);
+    rerender(<VRVideoPlayer {...props} projection="360-mono" />);
+    expect(listening()).toBe(1);
+    move(0, 90, 0);
+    await settle();
+    expect(listening()).toBe(1);
+    play(video, false);
+    expect(listening()).toBe(0);
+    play(video);
+    expect(listening()).toBe(1);
+    rerender(<VRVideoPlayer {...props} projection="flat" />);
+    expect(listening()).toBe(0);
+    rerender(<VRVideoPlayer {...props} projection="360-mono" />);
+    expect(listening()).toBe(1);
+    unmount();
+    expect(listening()).toBe(0);
+  });
+
+  it('keeps the view over a pause, though the sensor starts from another direction', async () => {
+    sensor();
+    phone();
+    const { video } = renderPlayer();
+    play(video);
+    move(0, 90, 0);
+    await settle();
+    move(0, 90, 0);
+    move(30, 90, 0);
+    play(video, false);
+    expect(look().yaw).toBeCloseTo(30);
+    play(video);
+    move(200, 90, 0);
+    expect(look().yaw).toBeCloseTo(30);
+    move(210, 90, 0);
+    expect(look().yaw).toBeCloseTo(40);
   });
 
   it('asks on iOS, and says so when refused', async () => {
@@ -699,7 +785,7 @@ describe('VRVideoPlayer - looking around by moving the device', () => {
     sensor({ requestPermission });
     Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 });
     const onGyro = vi.fn();
-    renderPlayer({ onGyro });
+    play(renderPlayer({ onGyro }).video);
     await turnOn(onGyro);
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', title: 'No access to motion' }));
     expect(latest(onGyro)!.active).toBe(false);

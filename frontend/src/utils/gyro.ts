@@ -52,6 +52,21 @@ export function deviceRotation(alpha: number, beta: number, gamma: number, scree
 /** What to put in front of every reading so that the device's pose `device` shows `view`. */
 export const anchor = (view: Quat, device: Quat): Quat => multiply(view, inverse(device));
 
+/**
+ * `base` for a sensor that was off for a while. Its compass direction starts
+ * somewhere new each time, so the view keeps the direction it had; up, down and
+ * the horizon come from gravity and stay true.
+ */
+export function resumeAnchor(base: Quat, before: Quat, now: Quat): Quat {
+  // Looking (nearly) straight up or down has no direction: use the top edge's
+  const steep = Math.abs(rotate(before, [0, 0, -1])[1]) > 0.9;
+  const heading = (q: Quat) => {
+    const [x, , z] = rotate(q, steep ? [0, 1, 0] : [0, 0, -1]);
+    return Math.atan2(-x, -z);
+  };
+  return multiply(base, rotation([0, 1, 0], heading(before) - heading(now)));
+}
+
 /** A drag's share of a full turn per picture height, the same as the drag controls'. */
 export const DRAG_SPEED = 0.3;
 
@@ -103,7 +118,19 @@ export function detectGyro(onFound: () => void): () => void {
   return stop;
 }
 
-/** Ask for the sensor where that is needed (iOS); must be called from a tap. */
+// On by itself on a phone or tablet, unless it was switched off there.
+const KEY = 'downlee:gyro';
+
+export function wantsGyro(): boolean {
+  if (!window.matchMedia('(pointer: coarse)').matches) return false;
+  try { return localStorage.getItem(KEY) !== 'off'; } catch { return true; }
+}
+
+export function rememberGyro(on: boolean) {
+  try { localStorage.setItem(KEY, on ? 'on' : 'off'); } catch { /* it is asked again next time */ }
+}
+
+/** Ask for the sensor where that is needed (iOS); it only asks from a tap, and is a no without one unless already allowed. */
 export async function allowGyro(): Promise<boolean> {
   const event = sensorEvent();
   if (!event?.requestPermission) return true;

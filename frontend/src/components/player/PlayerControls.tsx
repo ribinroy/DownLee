@@ -175,7 +175,7 @@ export function PlayerControls(p: PlayerControlsProps) {
           <button
             type="button" onClick={() => { p.gyro!.toggle(); onWake(); }} aria-pressed={p.gyro.active}
             className={`${PLAYER_BUTTON} ${p.gyro.active ? 'text-cyan-300 bg-white/15' : ''}`}
-            title="Look around by moving the device" aria-label="Look around by moving the device"
+            title={p.gyro.active ? 'Stop following the device’s motion' : 'Look around by moving the device'} aria-label="Look around by moving the device"
           >
             <Rotate3d className="w-5 h-5" />
           </button>
