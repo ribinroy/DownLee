@@ -2,7 +2,7 @@ import { useRef, useEffect, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { Play, Pause, Glasses, Maximize, Minimize, Volume2, Volume1, VolumeX } from 'lucide-react';
-import { splitProjection, wrapSubtitle, fitFlatPlane, type Projection } from '../utils/vr';
+import { splitProjection, wrapSubtitle, fitFlatPlane, fisheyeUv, FISHEYE_FOV, type Projection, type Stereo } from '../utils/vr';
 import {
   SEEK_STEP, TapDetector, tapZone, inVolumeZone, swipeDirection, swipeVolume, wheelFov, pinchFov, zoomFactor,
 } from '../utils/playerGestures';
@@ -12,6 +12,8 @@ interface VRVideoPlayerProps {
   video: HTMLVideoElement;
   /** A sphere for 180°/360°, a fitted plane for a flat video. */
   projection: Projection;
+  /** Lens field of view in degrees, for a fisheye projection (`fisheyeFov(name)`). */
+  fisheyeFov?: number;
   /** Current subtitle cue, drawn on a plane in front of the viewer. */
   subtitle: string;
   /** Fullscreen is the parent player's (toolbar included); the overlay only mirrors it. */
@@ -49,7 +51,49 @@ const FLAT_DISTANCE = 30;
 
 const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
-function eyeGeometry(layout: '180' | '360', stereo: 'mono' | 'sbs' | 'tb', eye: 'left' | 'right') {
+/** Squeeze full-frame UVs onto one eye's half of a stereo frame. */
+function halveUv(uv: THREE.BufferAttribute, stereo: Stereo, eye: 'left' | 'right') {
+  if (stereo === 'mono') return;
+  for (let i = 0; i < uv.count; i++) {
+    if (stereo === 'sbs') {
+      // Left eye is the left half of the frame.
+      uv.setX(i, uv.getX(i) * 0.5 + (eye === 'right' ? 0.5 : 0));
+    } else {
+      // Top/bottom: left eye on top. uv.y runs 0 at the bottom, 1 at the top.
+      uv.setY(i, uv.getY(i) * 0.5 + (eye === 'left' ? 0.5 : 0));
+    }
+  }
+  uv.needsUpdate = true;
+}
+
+/**
+ * A fisheye eye: a spherical cap of the lens's field of view around -Z
+ * (straight ahead, like the 180° sphere), its UVs computed per vertex from
+ * the vertex's direction with the equidistant mapping (`fisheyeUv`). The
+ * UVs follow the positions, so the cap's azimuth seam carries no seam in
+ * the picture. A 200°/220° lens is a cap past the hemisphere - the extra
+ * reaches behind your shoulders, as the camera saw it.
+ */
+function fisheyeGeometry(fovDeg: number, stereo: Stereo, eye: 'left' | 'right') {
+  const fov = Math.min(Math.max(fovDeg, 60), 360);
+  // SphereGeometry's theta runs from +Y; rotating -90° about X turns +Y into -Z.
+  const geometry = new THREE.SphereGeometry(RADIUS, 64, 48, 0, Math.PI * 2, 0, (fov * Math.PI) / 360);
+  geometry.rotateX(-Math.PI / 2);
+  // Inverted, as the equirect sphere is, so the faces point inward. The UVs
+  // below are read from the final positions, so the mirror can't flip them.
+  geometry.scale(-1, 1, 1);
+  const pos = geometry.attributes.position as THREE.BufferAttribute;
+  const uv = geometry.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < pos.count; i++) {
+    const [u, v] = fisheyeUv(pos.getX(i), pos.getY(i), pos.getZ(i), fov);
+    uv.setXY(i, u, v);
+  }
+  uv.needsUpdate = true;
+  halveUv(uv, stereo, eye);
+  return geometry;
+}
+
+function eyeGeometry(layout: '180' | '360', stereo: Stereo, eye: 'left' | 'right') {
   const phiLength = layout === '180' ? Math.PI : Math.PI * 2;
   // The sphere is inverted (scale -1 on x) so the texture faces inward;
   // this start angle puts the middle of the frame straight ahead (-Z),
@@ -57,19 +101,7 @@ function eyeGeometry(layout: '180' | '360', stereo: 'mono' | 'sbs' | 'tb', eye: 
   const phiStart = Math.PI * 1.5 - phiLength / 2;
   const geometry = new THREE.SphereGeometry(RADIUS, 64, 32, phiStart, phiLength);
   geometry.scale(-1, 1, 1);
-  if (stereo !== 'mono') {
-    const uv = geometry.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < uv.count; i++) {
-      if (stereo === 'sbs') {
-        // Left eye is the left half of the frame.
-        uv.setX(i, uv.getX(i) * 0.5 + (eye === 'right' ? 0.5 : 0));
-      } else {
-        // Top/bottom: left eye on top. uv.y runs 0 at the bottom, 1 at the top.
-        uv.setY(i, uv.getY(i) * 0.5 + (eye === 'left' ? 0.5 : 0));
-      }
-    }
-    uv.needsUpdate = true;
-  }
+  halveUv(geometry.attributes.uv as THREE.BufferAttribute, stereo, eye);
   return geometry;
 }
 
@@ -100,7 +132,7 @@ function drawSubtitle(canvas: HTMLCanvasElement, text: string) {
   });
 }
 
-export function VRVideoPlayer({ video, projection, subtitle, fullscreen = false, onToggleFullscreen }: VRVideoPlayerProps) {
+export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, subtitle, fullscreen = false, onToggleFullscreen }: VRVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -260,13 +292,16 @@ export function VRVideoPlayer({ video, projection, subtitle, fullscreen = false,
       s.fitFlat();
     } else {
       s.controls.enabled = true;
+      const geometry = (eye: 'left' | 'right') => layout === 'fisheye'
+        ? fisheyeGeometry(fisheyeFov, stereo, eye)
+        : eyeGeometry(layout, stereo, eye);
       if (stereo === 'mono') {
-        const mesh = new THREE.Mesh(eyeGeometry(layout, 'mono', 'left'), new THREE.MeshBasicMaterial({ map: s.texture }));
+        const mesh = new THREE.Mesh(geometry('left'), new THREE.MeshBasicMaterial({ map: s.texture }));
         meshes.push(mesh);
       } else {
-        const left = new THREE.Mesh(eyeGeometry(layout, stereo, 'left'), new THREE.MeshBasicMaterial({ map: s.texture }));
+        const left = new THREE.Mesh(geometry('left'), new THREE.MeshBasicMaterial({ map: s.texture }));
         left.layers.set(LEFT);
-        const right = new THREE.Mesh(eyeGeometry(layout, stereo, 'right'), new THREE.MeshBasicMaterial({ map: s.texture }));
+        const right = new THREE.Mesh(geometry('right'), new THREE.MeshBasicMaterial({ map: s.texture }));
         right.layers.set(RIGHT);
         meshes.push(left, right);
       }
@@ -275,7 +310,7 @@ export function VRVideoPlayer({ video, projection, subtitle, fullscreen = false,
     meshesRef.current = meshes;
     // `video` too: a new element rebuilds the scene above (declared first, so
     // it runs first), and the meshes have to be built into that scene again.
-  }, [projection, video]);
+  }, [projection, fisheyeFov, video]);
 
   // Subtitle cue -> canvas texture; redrawn only when the text changes.
   useEffect(() => {

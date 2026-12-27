@@ -20,10 +20,10 @@ in web_app/routes/vr.py only serve it.
   Field names come from DeoVR's app doc and XBVR's HereSphere
   implementation - the de-facto reference, since the spec isn't published.
 - **Projection** is the same guess the web player makes
-  (`detect_projection` is a port of `utils/vr.ts`), plus the lens tags the
-  web player can't use (MKX200/220, VRCA220, RF52, FISHEYE190 - the apps
-  render fisheye properly). A manual pick in the web player lands in
-  `downloads.vr_projection` and wins.
+  (`detect_projection` is a port of `utils/vr.ts`): a lens tag (MKX200/220,
+  VRCA220, RF52, FISHEYE190, FISHEYE) makes it `fisheye-*` with the lens's
+  fov, the same table the web player draws with. A manual pick in the web
+  player lands in `downloads.vr_projection` and wins.
 """
 import json
 import logging
@@ -39,14 +39,16 @@ LIBRARY_LIMIT = 500
 
 # --- projection ---------------------------------------------------------------
 
-PROJECTIONS = ('flat', '180-mono', '180-sbs', '180-tb', '360-mono', '360-sbs', '360-tb')
+PROJECTIONS = ('flat', '180-mono', '180-sbs', '180-tb', '360-mono', '360-sbs', '360-tb',
+               'fisheye-mono', 'fisheye-sbs', 'fisheye-tb')
+FISHEYE_FOV = 180.0
 
 
 def _tag(words):
     return re.compile(r'(?:^|[^a-z0-9])(?:' + words + r')(?=$|[^a-z0-9])', re.I)
 
 
-TAG_180 = _tag(r'180|vr180|mkx2[02]0|rf52|vrca220|fisheye(?:190)?|f180')
+TAG_180 = _tag(r'180|vr180|f180')
 TAG_360 = _tag(r'360|vr360')
 TAG_VR = _tag(r'vr|3d')
 TAG_SBS = _tag(r'sbs|lr|3dh|hsbs|half-sbs')
@@ -72,13 +74,14 @@ def detect_projection(name, aspect=None):
     the name says VR at all. `lens` is None for equirectangular."""
     base = name.rsplit('/', 1)[-1]
     stem = re.sub(r'\.[a-z0-9]{2,4}$', '', base, flags=re.I)
-    lens, fov = None, 180.0
+    lens, fov = None, FISHEYE_FOV
     for rx, lens_name, lens_fov in LENSES:
         if rx.search(stem):
             lens, fov = lens_name, lens_fov
             break
 
-    layout = '180' if TAG_180.search(stem) else '360' if TAG_360.search(stem) else None
+    layout = ('fisheye' if lens else '180' if TAG_180.search(stem)
+              else '360' if TAG_360.search(stem) else None)
     stereo = ('sbs' if TAG_SBS.search(stem) else 'tb' if TAG_TB.search(stem)
               else 'mono' if TAG_MONO.search(stem) else None)
     if not layout:
@@ -87,18 +90,20 @@ def detect_projection(name, aspect=None):
         layout = '360' if aspect and _near(aspect, 4) else '180'
     if not stereo:
         if aspect:
-            if layout == '180':
+            if layout != '360':
                 stereo = 'sbs' if _near(aspect, 2) else 'tb' if _near(aspect, 0.5) else 'mono'
             else:
                 stereo = 'sbs' if _near(aspect, 4) else 'tb' if _near(aspect, 1) else 'mono'
         else:
-            stereo = 'sbs' if layout == '180' else 'mono'
+            stereo = 'mono' if layout == '360' else 'sbs'
     return f'{layout}-{stereo}', lens, fov
 
 
 def projection_for(download):
-    """The projection a headset should use: the user's pick if there is one,
-    else the filename guess (the lens still comes from the name)."""
+    """`(projection, lens, fov)` a headset should use: the user's pick if
+    there is one, else the filename guess. The lens comes from the name; a
+    fisheye pick on a name with no lens is a plain FISHEYE at 180°, and an
+    equirect (or flat) pick drops the lens - the user said it isn't one."""
     meta = download.get('file_meta') or {}
     video = meta.get('video') or {}
     aspect = None
@@ -107,7 +112,9 @@ def projection_for(download):
     guessed, lens, fov = detect_projection(download.get('file') or '', aspect)
     picked = download.get('vr_projection')
     projection = picked if picked in PROJECTIONS else guessed
-    if projection == 'flat':
+    if projection.startswith('fisheye-'):
+        lens = lens or 'FISHEYE'
+    else:
         lens = None
     return projection, lens, fov
 
@@ -117,7 +124,8 @@ def heresphere_geometry(projection, lens, fov):
     if projection == 'flat':
         return {'projection': 'perspective', 'stereo': 'mono', 'fov': 180.0, 'lens': 'Linear'}
     layout, stereo = projection.split('-')
-    if lens:
+    if layout == 'fisheye':
+        lens = lens or 'FISHEYE'
         # HereSphere names the three lens profiles it has; the others are
         # plain fisheye at the lens's field of view.
         hs_lens = lens if lens in ('MKX200', 'MKX220', 'VRCA220') else 'Linear'
@@ -133,11 +141,11 @@ def deovr_geometry(projection, lens, fov):
     if projection == 'flat':
         return {'screenType': 'flat', 'stereoMode': 'off', 'is3d': False}
     layout, stereo = projection.split('-')
-    if lens == 'RF52':
+    if layout == 'fisheye' and lens == 'RF52':
         screen = 'rf52'
-    elif lens in ('MKX200', 'MKX220', 'VRCA220'):
+    elif layout == 'fisheye' and lens in ('MKX200', 'MKX220', 'VRCA220'):
         screen = 'mkx200'
-    elif lens:
+    elif layout == 'fisheye':
         screen = 'fisheye'
     else:
         screen = 'sphere' if layout == '360' else 'dome'

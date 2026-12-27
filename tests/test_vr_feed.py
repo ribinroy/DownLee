@@ -16,12 +16,14 @@ from backend import vr
     ('Scene_180_mono.mp4', ('180-mono', None)),
     ('Tour_360.mp4', ('360-mono', None)),
     ('Tour_360_TB.mp4', ('360-tb', None)),
-    ('Scene_MKX200.mp4', ('180-sbs', 'MKX200')),
-    ('Scene_MKX220_LR.mkv', ('180-sbs', 'MKX220')),
-    ('Scene_VRCA220.mp4', ('180-sbs', 'VRCA220')),
-    ('Scene_RF52_TB.mp4', ('180-tb', 'RF52')),
-    ('Scene_FISHEYE190_LR.mp4', ('180-sbs', 'FISHEYE190')),
-    ('Scene_fisheye.mp4', ('180-sbs', 'FISHEYE')),
+    ('Scene_MKX200.mp4', ('fisheye-sbs', 'MKX200')),
+    ('Scene_MKX220_LR.mkv', ('fisheye-sbs', 'MKX220')),
+    ('Scene_VRCA220.mp4', ('fisheye-sbs', 'VRCA220')),
+    ('Scene_RF52_TB.mp4', ('fisheye-tb', 'RF52')),
+    ('Scene_FISHEYE190_LR.mp4', ('fisheye-sbs', 'FISHEYE190')),
+    ('Scene_fisheye.mp4', ('fisheye-sbs', 'FISHEYE')),
+    ('Scene_180_MKX200_mono.mp4', ('fisheye-mono', 'MKX200')),
+    ('Fisheyes.mp4', ('flat', None)),
     ('Album180x.mp4', ('flat', None)),
     ('/Movies/Some.Film.2023.1080p.mkv', ('flat', None)),
 ])
@@ -53,16 +55,43 @@ def test_geometry_mapping():
     assert vr.heresphere_geometry('180-sbs', None, 180) == {
         'projection': 'equirectangular', 'stereo': 'sbs', 'fov': 180.0, 'lens': 'Linear'}
     assert vr.heresphere_geometry('360-tb', None, 180)['projection'] == 'equirectangular360'
-    assert vr.heresphere_geometry('180-sbs', 'MKX200', 200.0) == {
+    assert vr.heresphere_geometry('fisheye-sbs', 'MKX200', 200.0) == {
         'projection': 'fisheye', 'stereo': 'sbs', 'fov': 200.0, 'lens': 'MKX200'}
-    assert vr.heresphere_geometry('180-sbs', 'RF52', 190.0)['lens'] == 'Linear'
+    assert vr.heresphere_geometry('fisheye-sbs', 'RF52', 190.0)['lens'] == 'Linear'
 
     assert vr.deovr_geometry('flat', None, 180) == {'screenType': 'flat', 'stereoMode': 'off', 'is3d': False}
     assert vr.deovr_geometry('180-sbs', None, 180) == {'screenType': 'dome', 'stereoMode': 'sbs', 'is3d': True}
     assert vr.deovr_geometry('360-mono', None, 180) == {'screenType': 'sphere', 'stereoMode': 'off', 'is3d': False}
-    assert vr.deovr_geometry('180-tb', 'MKX200', 200.0)['screenType'] == 'mkx200'
-    assert vr.deovr_geometry('180-sbs', 'RF52', 190.0)['screenType'] == 'rf52'
-    assert vr.deovr_geometry('180-sbs', 'FISHEYE', 180.0)['screenType'] == 'fisheye'
+    assert vr.deovr_geometry('fisheye-tb', 'MKX200', 200.0)['screenType'] == 'mkx200'
+    assert vr.deovr_geometry('fisheye-sbs', 'RF52', 190.0)['screenType'] == 'rf52'
+    assert vr.deovr_geometry('fisheye-sbs', 'FISHEYE', 180.0)['screenType'] == 'fisheye'
+
+    # A fisheye pick with no lens in the name is a plain fisheye at 180°.
+    assert vr.heresphere_geometry('fisheye-mono', None, 180.0) == {
+        'projection': 'fisheye', 'stereo': 'mono', 'fov': 180.0, 'lens': 'Linear'}
+    assert vr.deovr_geometry('fisheye-tb', None, 180.0) == {'screenType': 'fisheye', 'stereoMode': 'tb', 'is3d': True}
+    # An equirect projection ignores a stray lens.
+    assert vr.heresphere_geometry('180-sbs', 'MKX200', 200.0)['projection'] == 'equirectangular'
+    assert vr.deovr_geometry('180-sbs', 'MKX200', 200.0)['screenType'] == 'dome'
+
+
+def test_aspect_settles_a_fisheye_layout():
+    assert vr.detect_projection('Scene_MKX200.mp4', 2.0) == ('fisheye-sbs', 'MKX200', 200.0)
+    assert vr.detect_projection('Scene_MKX200.mp4', 0.5)[0] == 'fisheye-tb'
+    assert vr.detect_projection('Scene_RF52.mp4', 1.0) == ('fisheye-mono', 'RF52', 190.0)
+
+
+def test_fisheye_pick_and_lens():
+    # a fisheye pick keeps the name's lens
+    assert vr.projection_for({'file': 'Scene_MKX220.mp4', 'vr_projection': 'fisheye-tb'}) == (
+        'fisheye-tb', 'MKX220', 220.0)
+    # ... or is a plain fisheye when the name names none
+    assert vr.projection_for({'file': 'Scene_180.mp4', 'vr_projection': 'fisheye-sbs'}) == (
+        'fisheye-sbs', 'FISHEYE', 180.0)
+    # an equirect pick on a lens-tagged name drops the lens
+    assert vr.projection_for({'file': 'Scene_MKX200.mp4', 'vr_projection': '180-sbs'})[:2] == ('180-sbs', None)
+    for p in ('fisheye-mono', 'fisheye-sbs', 'fisheye-tb'):
+        assert p in vr.PROJECTIONS
 
 
 # --- the key --------------------------------------------------------------
@@ -237,6 +266,17 @@ def test_projection_pick_is_shared_with_the_feed(client, db, auth, library):
     assert client.put(f'/api/downloads/{did}/projection', json={'projection': None}, headers=auth).status_code == 200
     assert client.get(f"/vr/{s['key']}/deovr/{did}").get_json()['screenType'] == 'flat'
     assert client.put('/api/downloads/999999/projection', json={'projection': 'flat'}, headers=auth).status_code == 404
+
+
+def test_a_fisheye_pick_reaches_the_feed(client, db, auth, library):
+    did = library['flat']
+    assert client.put(f'/api/downloads/{did}/projection', json={'projection': 'fisheye-sbs'}, headers=auth).status_code == 200
+    assert client.get(f'/api/downloads/{did}/projection', headers=auth).get_json()['projection'] == 'fisheye-sbs'
+    s = _enable(client, auth)
+    hs = client.get(f"/vr/{s['key']}/heresphere/{did}").get_json()
+    assert (hs['projection'], hs['stereo'], hs['fov'], hs['lens']) == ('fisheye', 'sbs', 180.0, 'Linear')
+    deo = client.get(f"/vr/{s['key']}/deovr/{did}").get_json()
+    assert (deo['screenType'], deo['stereoMode'], deo['is3d']) == ('fisheye', 'sbs', True)
 
 
 def test_bare_key_url_answers_in_the_asking_apps_format(client, db, auth, library):
