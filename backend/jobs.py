@@ -486,16 +486,16 @@ class JobScheduler(threading.Thread):
     def __init__(self, interval=TICK_SECONDS):
         super().__init__(daemon=True, name='job-scheduler')
         self.interval = interval
-        self._stop = threading.Event()
+        self._stopping = threading.Event()
 
     def stop(self):
-        self._stop.set()
+        self._stopping.set()
 
     def run(self):
         heartbeat.register('job_scheduler', every=self.interval)
         # A moment's grace so the first tick doesn't race database init.
         time.sleep(5)
-        while not self._stop.is_set():
+        while not self._stopping.is_set():
             heartbeat.begin('job_scheduler')
             try:
                 self.tick()
@@ -503,7 +503,7 @@ class JobScheduler(threading.Thread):
                 logger.warning("job scheduler tick failed: %s", e)
                 heartbeat.fail('job_scheduler', e)
             heartbeat.end('job_scheduler')
-            self._stop.wait(self.interval)
+            self._stopping.wait(self.interval)
 
     def tick(self, now=None):
         now = now or datetime.now()

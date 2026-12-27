@@ -166,7 +166,7 @@ def snapshot(worker):
             return None
         job = beat.job
         return {
-            # Not is_alive(): JobScheduler shadows Thread._stop, which that calls
+            # Not is_alive(), which breaks on a thread class that shadows Thread._stop
             'alive': beat.thread in threading.enumerate(),
             'every': beat.every,
             'stuck_after': job[2] if job else beat.stuck_after,
