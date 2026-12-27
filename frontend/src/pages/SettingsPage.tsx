@@ -211,23 +211,26 @@ export function SettingsPage() {
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 w-full">
-      <div className="mb-4 sm:mb-6">
-        <h1 className="text-xl sm:text-2xl font-bold text-white">Settings</h1>
-        <p className="text-slate-400 text-xs sm:text-sm">Manage your preferences and configuration</p>
-      </div>
-
       <div className="flex flex-col md:flex-row md:items-start gap-4 sm:gap-6">
-        {/* Sidebar tabs. Pinned rather than scrolled away with the content:
+        {/* Title and tabs, pinned rather than scrolled away with the content:
             the VPS and Jobs panels are several screens tall, and having to
             scroll back to the top to reach another section is miserable.
+            Together they are never taller than the window (7rem = the header
+            and the page's padding), so the tabs scroll inside it.
             `self-start` matters - a stretched flex item is its own scroll
             container's full height and sticky would never engage. On phones
-            the same nav is the horizontal strip under the header. */}
-        <nav className="md:w-64 md:shrink-0 md:self-start sticky top-14 md:top-20 z-20
+            the wrapper is no box at all (`contents`): the title scrolls away
+            and the tabs are the horizontal strip under the header. */}
+        <div className="contents md:flex md:flex-col md:gap-4 md:w-64 md:shrink-0 md:self-start
+                        md:sticky md:top-20 md:z-20 md:max-h-[calc(100dvh-7rem)]">
+        <div className="md:shrink-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-white">Settings</h1>
+          <p className="text-slate-400 text-xs sm:text-sm">Manage your preferences and configuration</p>
+        </div>
+        <nav className="sticky top-14 md:static z-20 md:min-h-0
                         flex md:flex-col gap-1
                         -mx-3 px-3 py-2 sm:-mx-4 sm:px-4 md:mx-0 md:p-2
                         overflow-x-auto md:overflow-x-visible md:overflow-y-auto
-                        md:max-h-[calc(100vh-7rem)]
                         border-b md:border border-slate-700/70 md:rounded-xl
                         bg-slate-900/85 md:bg-slate-800/40 backdrop-blur-xl">
           {visibleTabs.map(tab => {
@@ -256,6 +259,7 @@ export function SettingsPage() {
             );
           })}
         </nav>
+        </div>
 
         {/* Content */}
         <div className="flex-1 min-w-0 bg-slate-800/50 border border-slate-700 rounded-xl p-4 sm:p-6">
