@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { memo, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Square,
   Trash2,
@@ -41,6 +41,10 @@ import { ErrorNotice } from './ErrorNotice';
 import { openAddUrl } from '../lib/addUrl';
 import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
+import { offeredActions, whyNot } from '../utils/downloadActions';
+import type { RowAction } from '../utils/listKeys';
+import { keysInUse } from '../lib/inputMode';
+import { dismissNotification, notify } from '../lib/notify';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
 
 const VIDEO_EXTENSIONS = /\.(mp4|mkv|webm|avi|mov|m4v|flv|wmv)$/i;
@@ -54,6 +58,19 @@ interface DownloadItemProps {
   onDelete: (message_id: string, deleteFile?: boolean) => void;
   /** Secured view unlocked - an error may point at a hidden settings tab. */
   showSecured?: boolean;
+  /** Highlighted by the keyboard (hooks/useListKeys). */
+  active?: boolean;
+  /** The one row of the list Tab stops at. */
+  tabStop?: boolean;
+  /** Hands the row's actions to the keyboard shortcuts. */
+  register?: (id: number, act: (action: RowAction) => void) => () => void;
+}
+
+// One hint at a time: a key pressed twice says it once
+let lastHint: string | null = null;
+function hint(title: string, message?: string) {
+  if (lastHint) dismissNotification(lastHint);
+  lastHint = notify({ type: 'info', title, message, duration: 2500 });
 }
 
 // Known platform colors (using short names without TLD)
@@ -242,7 +259,10 @@ function parseAuthor(author: string | null): { displayName: string; tooltip: str
   return { displayName: author, tooltip: author };
 }
 
-export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onDelete, showSecured = false }: DownloadItemProps) {
+// Memoized: moving the highlight re-renders two rows, not all of them
+export const DownloadItem = memo(function DownloadItem({
+  download, onRetry, onStop, onPause, onResume, onDelete, showSecured = false, active = false, tabStop = false, register,
+}: DownloadItemProps) {
   const [confirmAction, setConfirmAction] = useState<'stop' | 'delete' | null>(null);
   // A VPS folder pull (multi-file torrent): its files open in a modal
   const multiFile = download.downloaded_from === 'vps' && (download.file_count ?? 0) > 1;
@@ -266,7 +286,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   const showProgressBar = (download.status === 'downloading' || download.status === 'paused' || download.status === 'stopped') && progressPercent > 0;
 
   const isTelegram = download.downloaded_from === 'telegram';
-  const isVps = download.downloaded_from === 'vps';
+  const offered = offeredActions(download);
   const navigate = useNavigate();
   const queuePlace = useQueuePlace(download.status === 'waiting' ? download.message_id : null);
   const hold = useQueueHold(download.status === 'waiting' ? download.message_id : null);
@@ -298,14 +318,14 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     return () => clearInterval(interval);
   }, [showThumbs, thumbUrls.length]);
 
-  // Arrow key navigation for thumbnail tooltip
+  // Left/right step through the preview; up/down belong to the list
   useEffect(() => {
     if (!showThumbs || thumbUrls.length <= 1) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         setThumbIndex(prev => (prev + 1) % thumbUrls.length);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setThumbIndex(prev => (prev - 1 + thumbUrls.length) % thumbUrls.length);
       }
@@ -313,6 +333,20 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showThumbs, thumbUrls.length]);
+
+  // While keys move through the list no preview opens, and an open one goes
+  // away. This remembers that the mouse rests here, for when it moves again.
+  const mouseRests = useRef(false);
+  useEffect(() => {
+    if (!showThumbs) return;
+    const onKey = () => {
+      if (!keysInUse()) return;
+      mouseRests.current = true;
+      setShowThumbs(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showThumbs]);
 
   // Cleanup timers on unmount
   useEffect(() => {
@@ -352,14 +386,22 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     setShowThumbs(false);
   };
 
+  const handleMouseMove = () => {
+    if (!mouseRests.current || keysInUse()) return;
+    mouseRests.current = false;
+    handleMouseEnter();
+  };
+
   const handleMouseEnter = () => {
     if (thumbUrls.length === 0) return;
+    if (keysInUse()) { mouseRests.current = true; return; }
     // Cancel any pending hide
     if (leaveTimerRef.current) {
       clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = null;
     }
     hoverTimerRef.current = setTimeout(() => {
+      if (keysInUse()) { mouseRests.current = true; return; }
       if (itemRef.current) {
         const rect = itemRef.current.getBoundingClientRect();
         const tooltipWidth = Math.min(600, window.innerWidth * 0.9);
@@ -372,6 +414,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   };
 
   const handleMouseLeave = () => {
+    mouseRests.current = false;
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
@@ -397,20 +440,31 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     setConfirmAction(null);
   };
 
+  const restart = () => {
+    if (offered.restart === 'retry') onRetry(download.id);
+    else if (download.message_id) onResume(download.message_id);
+  };
+
+  const stop = () => {
+    if (offered.stop === 'confirm') setConfirmAction('stop');
+    else if (download.message_id) onStop(download.message_id);
+  };
+
   // Play a video inline; hand anything else (a folder pull, a non-video file)
-  // to the file explorer, which can actually show it.
-  const handleViewClick = async () => {
+  // to the file explorer, which can actually show it. `folder` shows a video
+  // there too. True when the file is there.
+  const openFile = async (how: 'play' | 'folder') => {
     setCheckingVideo(true);
     try {
       const result = await checkVideoFile(download.id);
       if (!result.exists) {
         setLocalFileDeleted(true);
-        return;
+        return false;
       }
       setLocalFileDeleted(false);
       if (result.kind === 'dir' && result.path) {
         navigate(`${ROUTES.FILES}?path=${encodeURIComponent(result.path)}`);
-      } else if (result.kind === 'file' && result.parent) {
+      } else if ((result.kind === 'file' || how === 'folder') && result.parent) {
         navigate(`${ROUTES.FILES}?path=${encodeURIComponent(result.parent)}`
           + `&select=${encodeURIComponent(result.path || '')}`);
       } else {
@@ -418,12 +472,36 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
         setVideoUrl(getVideoStreamUrl(download.id));
         setVideoPlayerOpen(true);
       }
-    } catch (err) {
-      console.error('Failed to check download file:', err);
+      return true;
     } finally {
       setCheckingVideo(false);
     }
   };
+  const handleViewClick = () => {
+    openFile('play').catch(err => console.error('Failed to check download file:', err));
+  };
+
+  // A shortcut on this row: what its button does, or a word on why there is none
+  const act = (action: RowAction) => {
+    const refused = whyNot(download, action);
+    if (refused) { hint(refused.title, refused.message); return; }
+    switch (action) {
+      case 'play':
+      case 'folder':
+        if (checkingVideo) return;
+        // The button turns grey; somebody at the keyboard is told
+        openFile(action).then(
+          found => { if (!found) hint('File not found', 'It is no longer where it was downloaded to'); },
+          err => notify({ type: 'error', title: "Couldn't check the file", message: (err as Error).message }),
+        );
+        return;
+      case 'rename': setRenameOpen(true); return;
+      case 'retry': restart(); return;
+      case 'stop': stop(); return;
+      case 'delete': setConfirmAction('delete'); return;
+    }
+  };
+  useEffect(() => register?.(download.id, act));
 
   // Destination folder + hidden chip, reused wherever the size/bytes are shown
   // (an audio download that just arrived over the socket has only `dest_base`)
@@ -447,8 +525,15 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   return (
     <div
       ref={itemRef}
-      className="relative rounded-xl p-3 sm:p-4 border border-slate-700/50 transition-all overflow-visible"
+      role="listitem"
+      aria-label={`${download.file}, ${statusLabel(download.status, queuePlace, startAt)}`}
+      aria-current={active || undefined}
+      data-download-id={download.id}
+      tabIndex={active || tabStop ? 0 : undefined}
+      className={`relative rounded-xl p-3 sm:p-4 border border-slate-700/50 overflow-visible ${
+        active ? 'outline-2 outline-offset-2 outline-cyan-400' : 'transition-all outline-none'}`}
       onMouseEnter={handleMouseEnter}
+      onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={closeThumbs}
     >
@@ -674,7 +759,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
             )}
 
             {/* View button for completed downloads */}
-            {download.status === 'done' && (
+            {offered.view && (
               <div className="group relative">
                 <button
                   onClick={handleViewClick}
@@ -730,7 +815,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => download.message_id && onStop(download.message_id)}
+                      onClick={stop}
                       className="p-2 bg-slate-600/30 hover:bg-slate-600/50 text-slate-300 rounded-lg transition-colors"
                     >
                       <X className="w-4 h-4" />
@@ -742,10 +827,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </>
               )}
               {/* For non-telegram: show play button when stopped/failed to resume */}
-              {!isTelegram && (download.status === 'failed' || download.status === 'stopped') && (
+              {!isTelegram && offered.restart === 'retry' && (
                 <div className="group relative">
                   <button
-                    onClick={() => onRetry(download.id)}
+                    onClick={restart}
                     className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                   >
                     <Play className="w-4 h-4" />
@@ -756,10 +841,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </div>
               )}
               {/* For telegram: show retry button when failed */}
-              {isTelegram && download.status === 'failed' && (
+              {isTelegram && offered.restart === 'retry' && (
                 <div className="group relative">
                   <button
-                    onClick={() => onRetry(download.id)}
+                    onClick={restart}
                     className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -770,10 +855,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </div>
               )}
               {/* For non-telegram: show pause button when downloading */}
-              {!isTelegram && download.status === 'downloading' && (
+              {offered.stop === 'pause' && (
                 <div className="group relative">
                   <button
-                    onClick={() => download.message_id && onStop(download.message_id)}
+                    onClick={stop}
                     className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                   >
                     <Pause className="w-4 h-4" />
@@ -799,7 +884,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => setConfirmAction('stop')}
+                      onClick={stop}
                       className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                     >
                       <Square className="w-4 h-4" />
@@ -811,11 +896,11 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </>
               )}
               {/* Paused: Telegram, or a VPS folder pull whose files are all paused */}
-              {(isTelegram || isVps) && download.status === 'paused' && (
+              {offered.restart === 'resume' && (
                 <>
                   <div className="group relative">
                     <button
-                      onClick={() => download.message_id && onResume(download.message_id)}
+                      onClick={restart}
                       className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                     >
                       <Play className="w-4 h-4" />
@@ -826,7 +911,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => setConfirmAction('stop')}
+                      onClick={stop}
                       className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                     >
                       <Square className="w-4 h-4" />
@@ -837,7 +922,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                 </>
               )}
-              {download.status === 'done' && (
+              {offered.rename && (
                 <div className="group relative">
                   <button
                     onClick={() => setRenameOpen(true)}
@@ -987,7 +1072,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               </button>
             )}
             {/* View button for completed downloads */}
-            {download.status === 'done' && (
+            {offered.view && (
               <button
                 onClick={handleViewClick}
                 disabled={checkingVideo}
@@ -1025,7 +1110,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   <CalendarClock className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => download.message_id && onStop(download.message_id)}
+                  onClick={stop}
                   aria-label="Leave queue"
                   className="p-1.5 bg-slate-600/30 text-slate-300 rounded-lg"
                 >
@@ -1034,26 +1119,26 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               </>
             )}
             {/* Resume/Retry button */}
-            {!isTelegram && (download.status === 'failed' || download.status === 'stopped') && (
+            {!isTelegram && offered.restart === 'retry' && (
               <button
-                onClick={() => onRetry(download.id)}
+                onClick={restart}
                 className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
               >
                 <Play className="w-4 h-4" />
               </button>
             )}
-            {isTelegram && download.status === 'failed' && (
+            {isTelegram && offered.restart === 'retry' && (
               <button
-                onClick={() => onRetry(download.id)}
+                onClick={restart}
                 className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
               >
                 <RefreshCw className="w-4 h-4" />
               </button>
             )}
             {/* Pause/Stop button */}
-            {!isTelegram && download.status === 'downloading' && (
+            {offered.stop === 'pause' && (
               <button
-                onClick={() => download.message_id && onStop(download.message_id)}
+                onClick={stop}
                 className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
               >
                 <Pause className="w-4 h-4" />
@@ -1068,30 +1153,30 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   <Pause className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setConfirmAction('stop')}
+                  onClick={stop}
                   className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
                 >
                   <Square className="w-4 h-4" />
                 </button>
               </>
             )}
-            {(isTelegram || isVps) && download.status === 'paused' && (
+            {offered.restart === 'resume' && (
               <>
                 <button
-                  onClick={() => download.message_id && onResume(download.message_id)}
+                  onClick={restart}
                   className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
                 >
                   <Play className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setConfirmAction('stop')}
+                  onClick={stop}
                   className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
                 >
                   <Square className="w-4 h-4" />
                 </button>
               </>
             )}
-            {download.status === 'done' && (
+            {offered.rename && (
               <button
                 onClick={() => setRenameOpen(true)}
                 aria-label="Rename"
@@ -1158,4 +1243,4 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       </div>
     </div>
   );
-}
+});

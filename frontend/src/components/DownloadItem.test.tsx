@@ -6,6 +6,7 @@ import { renderWithClient } from '../test/queryWrapper';
 import { formatStartAt } from '../utils/startAt';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
 import { onAddUrl } from '../lib/addUrl';
+import { startKeys } from '../lib/inputMode';
 import { DownloadItem } from './DownloadItem';
 import type { Download } from '../types';
 
@@ -436,13 +437,37 @@ describe('DownloadItem - thumbnails', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(imgs[1]).toHaveClass('opacity-100');
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    fireEvent.keyDown(window, { key: 'ArrowUp' });   // the list's key, not the preview's
+    expect(imgs[0]).toHaveClass('opacity-100');
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(imgs[2]).toHaveClass('opacity-100');
     act(() => { vi.advanceTimersByTime(3000); });   // carousel wraps
     expect(imgs[0]).toHaveClass('opacity-100');
     fireEvent.mouseLeave(item);
     act(() => { vi.advanceTimersByTime(100); });
     expect(previewImgs()).toHaveLength(0);
+  });
+
+  it('moving through the list by key closes it, and it waits for the mouse to really move', () => {
+    const { container } = renderItem(makeDownload({ id: 4, thumb_count: 2 }));
+    const item = container.firstElementChild as HTMLElement;
+    const move = (movementX: number) => {
+      const e = new MouseEvent('pointermove', { bubbles: true });
+      Object.defineProperties(e, { movementX: { value: movementX }, movementY: { value: 0 } });
+      act(() => { window.dispatchEvent(e); });
+      fireEvent.mouseMove(item);
+      act(() => { vi.advanceTimersByTime(500); });
+    };
+    fireEvent.mouseEnter(item);
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(previewImgs()).toHaveLength(2);
+    startKeys();
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(previewImgs()).toHaveLength(0);
+    move(0);   // the page scrolled under it
+    expect(previewImgs()).toHaveLength(0);
+    move(3);
+    expect(previewImgs()).toHaveLength(2);
   });
 
   it('leaving and coming back before the hide delay keeps it open; a click closes it', () => {
