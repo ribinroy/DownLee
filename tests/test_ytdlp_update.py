@@ -8,6 +8,7 @@ import json
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta
 
 import pytest
@@ -287,11 +288,17 @@ def test_it_goes_ahead_when_the_download_ends(venv, monkeypatch):
     gate._try_enter()
 
     def finish():
+        # The download ends once the update waits for it, however long the
+        # preparing took; the deadline only keeps a broken update from hanging.
+        deadline = time.monotonic() + 30
+        while up.status()['phase'] != 'waiting' and time.monotonic() < deadline:
+            time.sleep(0.02)
         seen.update(up.status())
         gate.leave()
-    timer = threading.Timer(0.5, finish)
-    timer.start()
+    download = threading.Thread(target=finish, daemon=True)
+    download.start()
     assert up.run()['status'] == 'updated'
+    download.join(5)
     assert (seen['running'], seen['phase'], seen['waiting_for'], seen['target']) == (True, 'waiting', 1, '2026.02.09')
 
 
