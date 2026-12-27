@@ -5,6 +5,7 @@ import {
   Pencil, Trash2, Info, Eye, Link as LinkIcon, CheckSquare, HardDrive, Search, Menu,
 } from 'lucide-react';
 import { notify, useErrorToast } from '../lib/notify';
+import { clearFileClipboardIf, setFileClipboard, useFileClipboard } from '../lib/fileClipboard';
 import { useLayoutContext } from '../components/Layout';
 import { ExplorerSidebar } from '../components/explorer/ExplorerSidebar';
 import { ExplorerToolbar } from '../components/explorer/ExplorerToolbar';
@@ -63,7 +64,8 @@ export function ExplorerPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const anchorRef = useRef<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [clipboard, setClipboard] = useState<{ paths: string[]; move: boolean } | null>(null);
+  // Shared with the browser's other tabs: copy in one, paste in another.
+  const clipboard = useFileClipboard();
   const [menu, setMenu] = useState<{ entry: FileEntry; x: number; y: number } | null>(null);
   const [preview, setPreview] = useState<FileEntry | null>(null);
   const [properties, setProperties] = useState<FileEntry | null>(null);
@@ -412,7 +414,7 @@ export function ExplorerPage() {
       // background and the floating bar takes over from here.
       if (res.running && res.job) {
         watchedRef.current.add(res.job.id);
-        if (clipboard.move) setClipboard(null);
+        if (clipboard.move) clearFileClipboardIf(clipboard);
         return;
       }
       if (res.job) acknowledge([res.job.id]);
@@ -426,7 +428,7 @@ export function ExplorerPage() {
           message: `${res.results.length} item(s) from the VPS - progress is on the downloads page`,
         });
       }
-      if (clipboard.move) setClipboard(null);
+      if (clipboard.move) clearFileClipboardIf(clipboard);
     } catch (e) {
       notify({ type: 'error', title: clipboard.move ? 'Move failed' : 'Copy failed', message: (e as Error).message, duration: 7000 });
     }
@@ -504,12 +506,12 @@ export function ExplorerPage() {
       // folder, and the paste becomes an SFTP transfer with a progress record.
       label: remote ? 'Copy (paste locally to download)' : 'Copy',
       icon: <Copy className="w-4 h-4" />, separated: true,
-      onClick: () => setClipboard({ paths: targets.map(t => t.path), move: false }),
+      onClick: () => setFileClipboard({ paths: targets.map(t => t.path), move: false }),
     });
     if (!remote) {
       items.push({
         label: 'Cut', icon: <Scissors className="w-4 h-4" />,
-        onClick: () => setClipboard({ paths: targets.map(t => t.path), move: true }),
+        onClick: () => setFileClipboard({ paths: targets.map(t => t.path), move: true }),
         disabled: !writable,
       });
     }
@@ -562,9 +564,9 @@ export function ExplorerPage() {
         e.preventDefault();
         setSelected(new Set(visible.map(v => v.path)));
       } else if (mod && e.key.toLowerCase() === 'c' && selectedEntries.length) {
-        setClipboard({ paths: selectedEntries.map(s => s.path), move: false });
+        setFileClipboard({ paths: selectedEntries.map(s => s.path), move: false });
       } else if (mod && e.key.toLowerCase() === 'x' && selectedEntries.length) {
-        setClipboard({ paths: selectedEntries.map(s => s.path), move: true });
+        setFileClipboard({ paths: selectedEntries.map(s => s.path), move: true });
       } else if (mod && e.key.toLowerCase() === 'v' && clipboard) {
         // Cancelling the keydown keeps the browser from firing a paste
         // event, which the app-wide paste-a-link handler would act on too.
@@ -758,7 +760,7 @@ export function ExplorerPage() {
                       {barSize > 0 && <span className="text-slate-500"> · {formatBytes(barSize)}</span>}
                     </span>
                     <button
-                      onClick={() => setClipboard({ paths: barEntries.map(s => s.path), move: false })}
+                      onClick={() => setFileClipboard({ paths: barEntries.map(s => s.path), move: false })}
                       className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg bg-slate-700/60 text-slate-300 hover:text-white transition-colors"
                     >
                       <Copy className="w-3.5 h-3.5" /> Copy
@@ -766,7 +768,7 @@ export function ExplorerPage() {
                     {writable && (
                       <>
                         <button
-                          onClick={() => setClipboard({ paths: barEntries.map(s => s.path), move: true })}
+                          onClick={() => setFileClipboard({ paths: barEntries.map(s => s.path), move: true })}
                           className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg bg-slate-700/60 text-slate-300 hover:text-white transition-colors"
                         >
                           <Scissors className="w-3.5 h-3.5" /> Cut
@@ -815,7 +817,7 @@ export function ExplorerPage() {
                         : <ClipboardPaste className="w-3.5 h-3.5" />}
                       Paste here
                     </button>
-                    <button onClick={() => setClipboard(null)} className="text-slate-500 hover:text-white transition-colors">
+                    <button onClick={() => setFileClipboard(null)} className="text-slate-500 hover:text-white transition-colors">
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>

@@ -20,6 +20,7 @@ vi.mock('../api', () => ({
 }));
 vi.mock('../api/socket', () => ({ connectSocket: vi.fn(), disconnectSocket: vi.fn() }));
 vi.mock('../api/diskGuard', () => ({ fetchDiskGuard: vi.fn(async () => ({ enabled: true, min_free: 0, default_min_free: 0, disks: [] })), saveDiskGuard: vi.fn() }));
+vi.mock('./LeaveGuard', () => ({ LeaveGuard: () => <div data-testid="leave-guard" /> }));
 vi.mock('../lib/pwa', () => ({ applyUpdate: vi.fn() }));
 vi.mock('./GlobalAdd', () => ({
   GlobalAdd: ({ showSecured, vpsReady }: { showSecured: boolean; vpsReady: boolean }) =>
@@ -376,6 +377,7 @@ describe('Layout - the outlet context', () => {
     vi.mocked(api.fetchVpsFolders).mockResolvedValue([{ id: 1, path: '/d', active: true } as never]);
     renderLayout('/settings');
     expect(screen.getByTestId('global-add')).toHaveAttribute('data-secured', 'false');
+    expect(screen.getByTestId('leave-guard')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByTestId('global-add')).toHaveAttribute('data-vps', 'true'));
   });
 });

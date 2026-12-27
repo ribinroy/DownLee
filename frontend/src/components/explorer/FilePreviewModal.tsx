@@ -57,7 +57,7 @@ function VideoPreview({ entry, siblings, onClose, onNavigate }: PreviewProps) {
       prev={prev && { title: prev.name, onClick: () => onNavigate(prev) }}
       next={next && { title: next.name, onClick: () => onNavigate(next) }}
       extraControls={
-        <a href={getFileDownloadUrl(entry.path)} className={PLAYER_BUTTON} title="Download to this device" aria-label="Download to this device">
+        <a href={getFileDownloadUrl(entry.path)} download className={PLAYER_BUTTON} title="Download to this device" aria-label="Download to this device">
           <Download className="w-5 h-5" />
         </a>
       }
@@ -94,7 +94,7 @@ function BoxPreview({ entry, siblings, onClose, onNavigate }: PreviewProps) {
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <a
-              href={getFileDownloadUrl(entry.path)}
+              href={getFileDownloadUrl(entry.path)} download
               className="p-2 bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white rounded-lg transition-colors"
               title="Download to this device"
             >
@@ -159,7 +159,7 @@ function PreviewBody({ entry }: { entry: FileEntry }) {
     <div className="p-12 text-center text-slate-400">
       <FileQuestion className="w-10 h-10 mx-auto mb-3 opacity-60" />
       <p className="text-sm">No preview for .{entry.ext || 'this file type'}</p>
-      <a href={getFileDownloadUrl(entry.path)} className="text-sm text-cyan-400 hover:text-cyan-300 mt-1 inline-block">
+      <a href={getFileDownloadUrl(entry.path)} download className="text-sm text-cyan-400 hover:text-cyan-300 mt-1 inline-block">
         Download it instead
       </a>
     </div>

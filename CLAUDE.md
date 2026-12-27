@@ -133,12 +133,14 @@ Main Thread
 |     |  |- ExplorerPage.tsx        # Local file explorer (all disks, live)
 |     |  |- SettingsPage.tsx        # Settings tabs (password/sources/cookies/vps/jobs)
 |     |  '- AnalyticsPage.tsx       # Charts & analytics
+|     |- lib/fileClipboard.ts       # The explorer's clipboard, shared by the browser's tabs
 |     '- components/
 |        |- Layout.tsx              # Header, shared downloads state, secured toggle
 |        |- DownloadItem.tsx        # Download list item (progress, thumbnails, actions)
 |        |- ErrorNotice.tsx         # Why it failed: plain words, the fix, the original under Details
 |        |- AddUrlModal.tsx         # URL download dialog (formats + magnet handoff)
 |        |- GlobalAdd.tsx           # Mounted by Layout: floating + / queue / VPS buttons, Ctrl+V a link, drop a .torrent - on every page
+|        |- LeaveGuard.tsx           # Mounted by Layout: asks before the tab closes while something is in progress
 |        |- SourcesSettings.tsx     # Per-source specs (folder/quality/hidden)
 |        |- VpsSettings.tsx         # SSH connection, torrent client, watched folders
 |        |- FolderBrowser.tsx       # Reusable remote/local folder picker
@@ -1257,6 +1259,20 @@ a pulled USB drive disappears from the sidebar.
     the query cache. A job seen running that finishes is toasted and
     the listing refreshed; the toast is clickable (`ToastData.onClick`) and
     opens the same modal.
+- **The clipboard is shared by the browser's tabs** (`lib/fileClipboard.ts`): copy
+  or cut in one, paste in another. It is `{paths, move}` in `localStorage`
+  (`downlee:file-clipboard`); the `storage` event updates the other tabs' bars. It
+  survives a reload and leaving the page, and goes with ✕, a pasted cut, or
+  signing out (`clearToken()`). A finished move clears it only if it is still what
+  was moved (`clearFileClipboardIf()`): another tab may have copied something
+  meanwhile. If it can't be stored it still works within its tab.
+- **Closing or reloading the tab asks first while something is in progress**
+  (`components/LeaveGuard.tsx`, on every page): an unfinished copy/move (a paused
+  one too) or any mutation in flight - an upload, a delete, a `.torrent`. Local
+  downloads don't count; they run on the server for hours. The dialog's text is
+  the browser's, which also shows it only once the page has been clicked or typed
+  in. Signed out it never asks. A same-tab link to a file needs the `download`
+  attribute, or the click counts as leaving.
 - **Bounded work**: recursive search and folder sizes both stop on a wall-clock
   deadline as well as a result cap, because "search from the root of a 20 TB array"
   is a reasonable thing to ask a web request to do exactly once.

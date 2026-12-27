@@ -6,6 +6,7 @@ import { etaDetail } from '../utils/queueStats';
 import { type SortBy, type SortOrder, type DownloadFilter } from '../api';
 import { ToastContainer } from './Toast';
 import { GlobalAdd } from './GlobalAdd';
+import { LeaveGuard } from './LeaveGuard';
 import { ToDownloadPill } from './ToDownloadPill';
 import { useToast } from '../lib/notify';
 import { ROUTES } from '../routes';
@@ -424,6 +425,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
       {/* Adding a download works from every page: the floating + / queue /
           VPS buttons, Ctrl+V of a link and dropping a .torrent. */}
       <GlobalAdd showSecured={showSecured} vpsReady={vpsReady} onStop={onStop} />
+      <LeaveGuard />
 
       {/* New version installed - applied on the user's say-so, so a download
           being watched isn't interrupted by a surprise reload. */}
