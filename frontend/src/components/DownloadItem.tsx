@@ -17,6 +17,7 @@ import {
   Image,
   EyeOff,
   FolderOpen,
+  CalendarClock,
   Clock,
   Zap,
   X,
@@ -25,14 +26,16 @@ import {
 } from 'lucide-react';
 import ReactTimeAgo from 'react-time-ago';
 import { useNavigate } from 'react-router-dom';
-import { useQueueHold, useQueuePlace, useStartQueuedNow } from '../hooks/useQueue';
+import { useQueueHold, useQueuePlace, useQueueStartAt, useStartQueuedNow } from '../hooks/useQueue';
 import type { Download } from '../types';
 import { ROUTES } from '../routes';
 import { formatBytes, formatTime, formatSpeed } from '../utils/format';
+import { formatStartAt, fullStartAt } from '../utils/startAt';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { TransferFilesModal } from './TransferFilesModal';
 import { RenameDownloadModal } from './RenameDownloadModal';
+import { StartAtModal } from './StartAtModal';
 import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
@@ -216,8 +219,10 @@ function getStatusColor(status: Download['status']) {
   }
 }
 
-/** "Waiting · #2" for a queued download, else the status itself. */
-function statusLabel(status: Download['status'], queuePlace: number | null) {
+/** "Waiting · #2" for a queued download, "Starts 02:00" for a scheduled one,
+ *  else the status itself. */
+function statusLabel(status: Download['status'], queuePlace: number | null, startAt: string | null) {
+  if (startAt) return `Starts ${formatStartAt(startAt)}`;
   if (status === 'waiting') return queuePlace ? `Waiting · #${queuePlace}` : 'Waiting';
   return status;
 }
@@ -259,6 +264,8 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   const navigate = useNavigate();
   const queuePlace = useQueuePlace(download.status === 'waiting' ? download.message_id : null);
   const hold = useQueueHold(download.status === 'waiting' ? download.message_id : null);
+  const startAt = useQueueStartAt(download);
+  const [startAtOpen, setStartAtOpen] = useState(false);
   const startNowMut = useStartQueuedNow();
 
   // Icon/tooltip only - what the button actually does is decided by the server's
@@ -554,9 +561,9 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
             <div className="flex items-center gap-2 sm:hidden mb-2">
               {download.status !== 'downloading' && (
                 <div className="flex items-center gap-1 px-1.5 py-0.5 bg-slate-700/30 rounded">
-                  {getStatusIcon(download.status)}
-                  <span className={`text-xs capitalize ${getStatusColor(download.status)}`}>
-                    {statusLabel(download.status, queuePlace)}
+                  {startAt ? <CalendarClock className="w-4 h-4 text-violet-300" /> : getStatusIcon(download.status)}
+                  <span className={`text-xs capitalize ${startAt ? 'text-violet-300' : getStatusColor(download.status)}`} title={startAt ? fullStartAt(startAt) : undefined}>
+                    {statusLabel(download.status, queuePlace, startAt)}
                   </span>
                 </div>
               )}
@@ -648,9 +655,9 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
             {/* Status indicator - hide when downloading */}
             {download.status !== 'downloading' && (
               <div className="flex items-center gap-1.5 px-2 py-1 bg-slate-700/30 rounded-lg">
-                {getStatusIcon(download.status)}
-                <span className={`text-sm capitalize ${getStatusColor(download.status)}`}>
-                  {statusLabel(download.status, queuePlace)}
+                {startAt ? <CalendarClock className="w-4 h-4 text-violet-300" /> : getStatusIcon(download.status)}
+                <span className={`text-sm capitalize ${startAt ? 'text-violet-300' : getStatusColor(download.status)}`} title={startAt ? fullStartAt(startAt) : undefined}>
+                  {statusLabel(download.status, queuePlace, startAt)}
                 </span>
               </div>
             )}
@@ -696,6 +703,18 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                     </button>
                     <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
                       Start now
+                    </div>
+                  </div>
+                  <div className="group relative">
+                    <button
+                      onClick={() => setStartAtOpen(true)}
+                      aria-label={startAt ? 'Change start time' : 'Start at'}
+                      className="p-2 bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 rounded-lg transition-colors"
+                    >
+                      <CalendarClock className="w-4 h-4" />
+                    </button>
+                    <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
+                      {startAt ? 'Change start time' : 'Start at a set time'}
                     </div>
                   </div>
                   <div className="group relative">
@@ -988,6 +1007,13 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   {startNowMut.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
                 </button>
                 <button
+                  onClick={() => setStartAtOpen(true)}
+                  aria-label={startAt ? 'Change start time' : 'Start at'}
+                  className="p-1.5 bg-violet-500/20 text-violet-300 rounded-lg"
+                >
+                  <CalendarClock className="w-4 h-4" />
+                </button>
+                <button
                   onClick={() => download.message_id && onStop(download.message_id)}
                   aria-label="Leave queue"
                   className="p-1.5 bg-slate-600/30 text-slate-300 rounded-lg"
@@ -1103,6 +1129,8 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       />
 
       {filesOpen && <TransferFilesModal download={download} onClose={() => setFilesOpen(false)} />}
+
+      {startAtOpen && <StartAtModal download={download} startAt={startAt} onClose={() => setStartAtOpen(false)} />}
 
       {renameOpen && <RenameDownloadModal download={download} onClose={() => setRenameOpen(false)} />}
 

@@ -82,6 +82,14 @@ class Download(Base):
     # so a resume writes to the same place even if the option changed since;
     # NULL = the file sits directly in the destination folder.
     subfolder = Column(String(500), nullable=True)
+    # "Download later": not before this time (UTC). Set while the download is
+    # scheduled - `waiting`, but out of the line until then - and cleared when
+    # its time comes or it starts. A stopped or paused one keeps it, for
+    # "resume all". See backend/download_queue.py.
+    start_at = Column(DateTime, nullable=True)
+    # Height of the yt-dlp format picked, so when `format_id` is gone by the
+    # time the download starts, the closest quality is taken instead.
+    format_height = Column(Integer, nullable=True)
 
     def to_dict(self):
         """Convert model to dictionary"""
@@ -114,6 +122,8 @@ class Download(Base):
             'file_count': self.file_count,
             'file_status': json.loads(self.file_status) if self.file_status else {},
             'subfolder': self.subfolder,
+            'start_at': f"{self.start_at.isoformat()}Z" if self.start_at else None,
+            'format_height': self.format_height,
         }
 
 
@@ -393,6 +403,10 @@ class VpsWatchFolder(Base):
 # can push it back behind a waiting one).
 QUEUED_STATUSES = ('waiting', 'downloading')
 
+# Statuses that keep a "download later" time. Starting uses it up, and a
+# failure is retried when the user says so, not at a time long past.
+SCHEDULED_STATUSES = ('waiting', 'stopped', 'paused')
+
 
 def _apply_download_update(download, changes):
     """Set fields on a Download row. A row that leaves the queue (done,
@@ -403,6 +417,8 @@ def _apply_download_update(download, changes):
             setattr(download, key, value)
     if 'status' in changes and changes['status'] not in QUEUED_STATUSES:
         download.queue_position = None
+    if 'status' in changes and changes['status'] not in SCHEDULED_STATUSES:
+        download.start_at = None
 
 
 class ThemeDownload(Base):
@@ -569,6 +585,12 @@ class DatabaseManager:
                 conn.commit()
             if 'subfolder' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN subfolder VARCHAR(500)'))
+                conn.commit()
+            if 'start_at' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN start_at TIMESTAMP'))
+                conn.commit()
+            if 'format_height' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN format_height INTEGER'))
                 conn.commit()
             theme_columns = [c['name'] for c in inspector.get_columns('theme_downloads')]
             if 'clip_start' not in theme_columns:
@@ -795,7 +817,7 @@ class DatabaseManager:
                      error=None, downloaded_bytes=0, total_bytes=0, pending_time=None,
                      message_id=None, downloaded_from='telegram', url=None, author=None,
                      chat_id=None, dest_base=None, queue_position=None, format_id=None,
-                     subfolder=None):
+                     subfolder=None, start_at=None, format_height=None):
         """Add a new download entry"""
         session = self.get_session()
         try:
@@ -822,6 +844,8 @@ class DatabaseManager:
                 queue_position=queue_position if status in QUEUED_STATUSES else None,
                 format_id=format_id,
                 subfolder=subfolder,
+                start_at=start_at,
+                format_height=format_height,
             )
             session.add(download)
             session.commit()

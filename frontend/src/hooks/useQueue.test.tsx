@@ -6,7 +6,7 @@ import { renderHookWithClient } from '../test/queryWrapper';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
 import { captureToasts } from '../test/toasts';
 import {
-  useQueue, useQueueHold, useQueuePlace, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
+  useQueue, useQueueHold, useQueuePlace, useQueueStartAt, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
   useStopAllDownloads, useResumeAllDownloads,
 } from './useQueue';
 import type { QueueState, StopAllResult } from '../types';
@@ -38,6 +38,22 @@ describe('useQueue / useQueuePlace', () => {
     expect(result.current.r1).toBeNull();   // running, not waiting
     expect(result.current.none).toBeNull();
     expect(api.fetchQueue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useQueueStartAt', () => {
+  const at = '2026-12-28T01:00:00Z';
+  const row = { message_id: 'w1', status: 'waiting' as const, start_at: at };
+  it('is the queue\'s time, and the record\'s only until the queue has it', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state({ waiting: [w2], scheduled: [{ ...w1, start_at: '2026-12-29T01:00:00Z' }] }));
+    const { result } = renderHookWithClient(() => useQueueStartAt(row));
+    expect(result.current).toBe(at);
+    await waitFor(() => expect(result.current).toBe('2026-12-29T01:00:00Z'));
+  });
+  it('is nothing once it is in the line, or no longer waiting', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state());
+    const { result } = renderHookWithClient(() => [useQueueStartAt(row), useQueueStartAt({ ...row, message_id: 'x', status: 'stopped' })]);
+    await waitFor(() => expect(result.current).toEqual([null, null]));
   });
 });
 

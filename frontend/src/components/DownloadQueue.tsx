@@ -11,13 +11,15 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
   ListOrdered, GripVertical, Zap, X, Minus, Plus, SlidersHorizontal, Loader2, EyeOff,
-  Square, Play, Pause, HardDrive,
+  Square, Play, Pause, HardDrive, CalendarClock,
 } from 'lucide-react';
 import {
   useQueue, useSetQueueLimits, useReorderQueue, useStartQueuedNow, queueSourceOf,
   useStopAllDownloads, useResumeAllDownloads,
 } from '../hooks/useQueue';
 import { formatBytes, formatSpeed } from '../utils/format';
+import { formatStartAt, fullStartAt } from '../utils/startAt';
+import { StartAtModal } from './StartAtModal';
 import { notify } from '../lib/notify';
 import type { Download, QueueSource, QueueState } from '../types';
 
@@ -83,13 +85,69 @@ function HiddenNote({ count, verb }: { count: number; verb: string }) {
   );
 }
 
+/** "Start now" and "leave the queue" - on every row that isn't running. */
+function RowActions({ download, onStop, startTitle }: {
+  download: Download; onStop: (messageId: string) => void; startTitle: string;
+}) {
+  const id = download.message_id as string;
+  const startNow = useStartQueuedNow();
+  return (
+    <>
+      <button
+        onClick={() => startNow.mutate(id)}
+        disabled={startNow.isPending}
+        title={startTitle}
+        aria-label={`Start ${download.file} now`}
+        className="p-1.5 rounded-lg text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 transition-colors"
+      >
+        {startNow.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+      </button>
+      <button
+        onClick={() => onStop(id)}
+        title="Leave the queue"
+        aria-label={`Remove ${download.file} from the queue`}
+        className="p-1.5 rounded-lg text-slate-500 hover:text-white hover:bg-slate-700/60 transition-colors"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </>
+  );
+}
+
+/** A download put off to a set time. It has no place to drag: the time is its
+ *  order, and tapping it changes it. */
+function ScheduledRow({ download, onStop, onEdit }: {
+  download: Download; onStop: (messageId: string) => void; onEdit: (download: Download) => void;
+}) {
+  const at = download.start_at as string;
+  return (
+    <li className="flex items-center gap-2 px-4 py-2">
+      <div className="flex-1 min-w-0">
+        <p className="truncate text-sm text-slate-300" title={download.file}>{download.file}</p>
+        <button
+          onClick={() => onEdit(download)}
+          title={`${fullStartAt(at)} - change`}
+          aria-label={`Change start time of ${download.file}`}
+          className="mt-0.5 flex items-center gap-1.5 py-0.5 text-xs text-violet-300 hover:text-violet-200 tabular-nums"
+        >
+          <CalendarClock className="w-3.5 h-3.5" />
+          <span className="underline decoration-dotted underline-offset-2">Starts {formatStartAt(at)}</span>
+          {download.total_bytes > 0 && <span className="text-slate-500">· {formatBytes(download.total_bytes)}</span>}
+        </button>
+      </div>
+      <SourceChip download={download} />
+      <RowActions download={download} onStop={onStop} startTitle="Start now" />
+    </li>
+  );
+}
+
 /**
  * One row of the queue - running and waiting downloads share one sortable
  * list, so a row can be dragged across the line: a waiting one moved above a
  * running one takes its slot. `running` is the zone the row sits in, which
  * after an optimistic reorder can be ahead of the row's own status.
  */
-function QueueRow({ download, running, place, firstWaiting, onStop }: {
+function QueueRow({ download, running, place, firstWaiting, onStop, onEdit }: {
   download: Download;
   running: boolean;
   /** 1-based place in the waiting line (waiting rows only). */
@@ -97,11 +155,12 @@ function QueueRow({ download, running, place, firstWaiting, onStop }: {
   /** Draws the line between the downloading and waiting zones. */
   firstWaiting: boolean;
   onStop: (messageId: string) => void;
+  /** Opens the start time dialog. */
+  onEdit: (download: Download) => void;
 }) {
   const id = download.message_id as string;
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
     useSortable({ id });
-  const startNow = useStartQueuedNow();
   const percent = Math.min(100, Math.max(0, download.progress || 0));
   const starting = running && download.status !== 'downloading';
 
@@ -150,22 +209,14 @@ function QueueRow({ download, running, place, firstWaiting, onStop }: {
               </span>
             )}
             <button
-              onClick={() => startNow.mutate(id)}
-              disabled={startNow.isPending}
-              title="Start now (past the limit)"
-              aria-label={`Start ${download.file} now`}
-              className="p-1.5 rounded-lg text-sky-300 hover:bg-sky-500/20 disabled:opacity-50 transition-colors"
+              onClick={() => onEdit(download)}
+              title="Start at a set time"
+              aria-label={`Set a start time for ${download.file}`}
+              className="p-1.5 rounded-lg text-violet-300 hover:bg-violet-500/20 transition-colors"
             >
-              {startNow.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+              <CalendarClock className="w-4 h-4" />
             </button>
-            <button
-              onClick={() => onStop(id)}
-              title="Leave the queue"
-              aria-label={`Remove ${download.file} from the queue`}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-white hover:bg-slate-700/60 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <RowActions download={download} onStop={onStop} startTitle="Start now (past the limit)" />
           </>
         )}
       </div>
@@ -195,6 +246,7 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
   const resumeAll = useResumeAllDownloads();
   const [perSourceOpen, setPerSourceOpen] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [editing, setEditing] = useState<Download | null>(null);
 
   const sensors = useSensors(
     // A few pixels of travel before it counts as a drag, so a tap on the
@@ -216,7 +268,10 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
   }, [onClose]);
 
   const { limits, active, running, waiting, resumable, max_limit: maxLimit } = data;
-  const total = active.total + waiting.length;
+  const scheduled = data.scheduled ?? [];
+  const visibleScheduled = scheduled.filter(d => showSecured || !d.hidden);
+  const inLine = active.total + waiting.length;
+  const total = inLine + scheduled.length;
 
   // One line, running first: the top of it runs, the rest waits. A secured
   // source's names stay out of view like everywhere else; they still hold
@@ -283,6 +338,7 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
             <h2 id="queue-title" className="text-base font-semibold text-white">Downloads</h2>
             <p className="text-xs text-slate-400">
               {active.total} downloading · {waiting.length} waiting
+              {scheduled.length > 0 && <> · {scheduled.length} scheduled</>}
               {resumable > 0 && <> · {resumable} stopped</>}
             </p>
           </div>
@@ -296,7 +352,7 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
           <div className="flex flex-wrap items-center gap-2">
             {confirmStop ? (
               <div className="flex items-center gap-2 rounded-lg bg-red-500/10 border border-red-500/30 pl-3 pr-1 py-1">
-                <span className="text-sm text-red-300">Stop all {total}?</span>
+                <span className="text-sm text-red-300">Stop all {total}{scheduled.length > 0 && ', scheduled too'}?</span>
                 <button onClick={runStopAll} className="text-xs px-2.5 py-1 rounded-md bg-red-600 hover:bg-red-500 text-white">Stop all</button>
                 <button onClick={() => setConfirmStop(false)} className="text-xs px-2 py-1 rounded-md text-slate-300 hover:text-white">Cancel</button>
               </div>
@@ -380,7 +436,7 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
             </div>
           )}
 
-          {total > 0 && (
+          {inLine > 0 && (
             <section>
               <SectionTitle>
                 Downloading{waiting.length > 0 && ' · then waiting'} · drag across the line to swap
@@ -396,6 +452,7 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
                         place={place}
                         firstWaiting={d.message_id === firstWaitingId}
                         onStop={onStop}
+                        onEdit={setEditing}
                       />
                     ))}
                   </ol>
@@ -404,8 +461,21 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
               <HiddenNote count={hiddenCount} verb="in the queue" />
             </section>
           )}
+
+          {scheduled.length > 0 && (
+            <section className={inLine > 0 ? 'mt-2 border-t border-slate-700/60' : ''}>
+              <SectionTitle>Scheduled · each joins the line at its time</SectionTitle>
+              <ul>
+                {visibleScheduled.map(d => (
+                  <ScheduledRow key={d.message_id} download={d} onStop={onStop} onEdit={setEditing} />
+                ))}
+              </ul>
+              <HiddenNote count={scheduled.length - visibleScheduled.length} verb="scheduled" />
+            </section>
+          )}
         </div>
       </div>
+      {editing && <StartAtModal download={editing} startAt={editing.start_at ?? null} onClose={() => setEditing(null)} />}
     </div>,
     document.body,
   );
@@ -413,9 +483,9 @@ function QueueModal({ data, showSecured, onStop, onClose }: {
 
 /**
  * Floating button showing running/total, stacked with the add and VPS
- * buttons; it opens the queue modal. Shown while anything is downloading or
- * waiting - or while something is stopped, so "resume all" stays reachable
- * after "stop all".
+ * buttons; it opens the queue modal. Shown while anything is downloading,
+ * waiting or scheduled for later - or while something is stopped, so "resume
+ * all" stays reachable after "stop all".
  */
 export function DownloadQueueButton({ showSecured, onStop, className = '' }: {
   showSecured: boolean;
@@ -429,11 +499,15 @@ export function DownloadQueueButton({ showSecured, onStop, className = '' }: {
 
   if (!data) return null;
   const total = data.active.total + data.waiting.length;
-  if (total === 0 && data.resumable === 0 && !open) return null;
+  const scheduled = data.scheduled ?? [];
+  if (total === 0 && scheduled.length === 0 && data.resumable === 0 && !open) return null;
 
-  const label = total > 0
-    ? `${data.active.total} of ${total} downloading`
-    : `${data.resumable} stopped`;
+  const next = scheduled[0]?.start_at;
+  const label = [
+    total > 0 && `${data.active.total} of ${total} downloading`,
+    next && `${scheduled.length} scheduled, next at ${formatStartAt(next)}`,
+    total === 0 && !next && `${data.resumable} stopped`,
+  ].filter(Boolean).join(' · ');
 
   return (
     <>
@@ -447,10 +521,17 @@ export function DownloadQueueButton({ showSecured, onStop, className = '' }: {
             <span className="text-xs sm:text-sm font-semibold tabular-nums leading-none">
               {data.active.total}<span className="opacity-60">/</span>{total}
             </span>
+          ) : scheduled.length > 0 ? (
+            <CalendarClock className="w-5 h-5 sm:w-6 sm:h-6" />
           ) : (
             <Pause className="w-5 h-5 sm:w-6 sm:h-6" />
           )}
-          {total === 0 && data.resumable > 0 && (
+          {scheduled.length > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-slate-900 border border-violet-400/60 text-violet-300 text-[10px] font-semibold tabular-nums flex items-center justify-center gap-0.5">
+              {total > 0 && <CalendarClock className="w-2.5 h-2.5" />}{scheduled.length}
+            </span>
+          )}
+          {total === 0 && scheduled.length === 0 && data.resumable > 0 && (
             <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-slate-900 border border-emerald-400/60 text-[10px] font-semibold tabular-nums flex items-center justify-center">
               {data.resumable}
             </span>

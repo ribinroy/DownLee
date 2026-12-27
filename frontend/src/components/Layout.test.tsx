@@ -248,6 +248,8 @@ describe('Layout - realtime', () => {
       expect(await screen.findByText('Download Started')).toBeInTheDocument();
       expect(screen.getByText('new.mkv')).toBeInTheDocument();
       expect(screen.getByTestId('files')).toHaveTextContent('new.mkv,clip.mkv');
+      act(() => { handlers().onNew(makeDownload({ id: 3, message_id: 'm3', file: 'later.mkv', status: 'waiting', start_at: new Date(Date.now() + 60_000).toISOString() })); });
+      expect(await screen.findByText(/^later\.mkv starts \d\d:\d\d$/)).toBeInTheDocument();
       act(() => { handlers().onStatus({ message_id: 'm1', status: 'done' }); });
       expect(await screen.findByText('Download Complete')).toBeInTheDocument();
       act(() => { handlers().onStatus({ message_id: 'm2', status: 'failed', error: 'x' }); });
@@ -255,7 +257,7 @@ describe('Layout - realtime', () => {
       // A status for a download not in the list, or a neutral status, is silent
       act(() => { handlers().onStatus({ message_id: 'nope', status: 'done' }); });
       act(() => { handlers().onStatus({ message_id: 'm1', status: 'stopped' }); });
-      expect(captured.titles()).toEqual(['Download Started', 'Download Complete', 'Download Failed']);
+      expect(captured.titles()).toEqual(['Download Started', 'Download Scheduled', 'Download Complete', 'Download Failed']);
     } finally { captured.stop(); }
   });
 });

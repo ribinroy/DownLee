@@ -65,6 +65,21 @@ class YtdlpDownloader:
         except Exception:
             return 'unknown'
 
+    @staticmethod
+    def format_selector(format_id: str, height: int | None = None) -> str:
+        """yt-dlp's -f for a picked format. The page is read again when the
+        download starts - hours after the pick, for a scheduled one - and the id
+        may be gone by then: with its height known, the best up to that comes
+        next, before falling back to whatever is best."""
+        closest = f'bv*[height<={height}]+ba/b[height<={height}]/' if height else ''
+        return f'{format_id}+bestaudio/{closest}best/{format_id}'
+
+    @staticmethod
+    def _height_of(resolution) -> int | None:
+        """1080 from the picker's '1080p'; None for 'best' or nothing."""
+        match = re.fullmatch(r'(\d{2,5})p', str(resolution or ''))
+        return int(match.group(1)) if match else None
+
     def _get_cookie_args(self) -> list:
         """Get cookie arguments for yt-dlp command"""
         if self.COOKIES_FROM_BROWSER:
@@ -389,7 +404,7 @@ class YtdlpDownloader:
             # Add format selection if specified
             if format_id and format_id != 'best':
                 # Request specific format + best audio, or just the format if it has audio
-                cmd.extend(['-f', f'{format_id}+bestaudio/best/{format_id}'])
+                cmd.extend(['-f', self.format_selector(format_id, record.get('format_height'))])
 
             # Its share of the download speed limit (backend/ytdlp_governor.py)
             governor = YtdlpGovernor(message_id)
@@ -561,8 +576,9 @@ class YtdlpDownloader:
             self.processes.pop(message_id, None)
             self.download_tasks.pop(message_id, None)
 
-    def start_download(self, url: str, loop, format_id: str = None, title: str = None, ext: str = None, filesize: int = None, resolution: str = None, author: str = None) -> dict:
-        """Start a new download and return the download info"""
+    def start_download(self, url: str, loop, format_id: str = None, title: str = None, ext: str = None, filesize: int = None, resolution: str = None, author: str = None, start_at: datetime = None) -> dict:
+        """Start a new download and return the download info. With `start_at`
+        (naive UTC) only the record is made; the queue starts it then."""
         db = get_db()
 
         # If title/ext not provided, check URL to get info
@@ -610,10 +626,13 @@ class YtdlpDownloader:
             queue_position=position,
             format_id=format_id,
             subfolder=subfolder,
-        ), target={'message_id': message_id, 'file': filename, 'downloaded_from': domain, 'url': url,
+            start_at=start_at,
+            format_height=self._height_of(resolution),
+        ), start_at=start_at, target={'message_id': message_id, 'file': filename, 'downloaded_from': domain, 'url': url,
                    'subfolder': subfolder, 'total_bytes': filesize or 0})
-        from backend.movie_folders import download_event
-        download_event(message_id, 'start')
+        if not start_at:  # else the queue announces it when its time comes
+            from backend.movie_folders import download_event
+            download_event(message_id, 'start')
 
         # Emit new download event
         self.emit_new_download(new_download)
@@ -690,6 +709,10 @@ class YtdlpDownloader:
         future = asyncio.run_coroutine_threadsafe(
             self.download(url, message_id, download.get('format_id'), custom_title), loop)
         self.download_tasks[message_id] = future
+        # One that waited in the queue starts here for the first time, so its
+        # details and screenshots are still to be made
+        if not force and not download.get('file_meta') and is_video_file(filename):
+            asyncio.run_coroutine_threadsafe(poll_and_extract_meta(message_id), loop)
         return True
 
     def stop_download(self, message_id: str):

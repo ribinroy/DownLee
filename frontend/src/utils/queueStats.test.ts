@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toDownloadBytes, toDownloadDetail, etaDetail } from './queueStats';
+import { toDownloadBytes, toDownloadDetail, etaDetail, scheduledDetail } from './queueStats';
 import type { Stats } from '../types';
 
 const base: Stats = {
@@ -38,5 +38,21 @@ describe('etaDetail', () => {
   it('explains a missing ETA when nothing moves', () => {
     expect(etaDetail({ ...base, remaining_bytes: 1024, eta_seconds: null }))
       .toContain('Nothing is moving right now');
+  });
+});
+
+describe('scheduled downloads', () => {
+  const later: Stats = {
+    ...base, remaining_bytes: 1024, scheduled_count: 2, scheduled_bytes: 2048, scheduled_unsized: 1,
+    next_start_at: new Date(Date.now() + 60_000).toISOString(),
+  };
+  it('are named apart from the total and the ETA', () => {
+    expect(toDownloadBytes(later)).toBe(1024);
+    expect(toDownloadDetail(later)[1]).toMatch(/^2 scheduled for later: 2\.00 KB\+, next at \d\d:\d\d$/);
+    expect(etaDetail(later)).toContain('Not counting 2 scheduled for later');
+  });
+  it('one of unknown size, and none', () => {
+    expect(scheduledDetail({ ...base, scheduled_count: 1, scheduled_bytes: 0 })).toBe('1 scheduled for later: size unknown');
+    expect(scheduledDetail(base)).toBeNull();
   });
 });

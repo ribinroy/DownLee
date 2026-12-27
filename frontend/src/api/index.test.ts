@@ -6,7 +6,7 @@ import {
   login, verifyToken, updatePassword, logout, logoutEverywhere, fetchSessions, revokeSession,
   fetchDownloads, fetchAuthors, fetchStats, retryDownload,
   setTransferFilesStatus, fetchTransferFiles, fetchRenameInfo, renameDownload,
-  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads,
+  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, setStartAt, stopAllDownloads, resumeAllDownloads,
   stopDownload, pauseDownload, resumeDownload, deleteDownload,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule, reorderRenameRules, testRenameRules, applyRenameRules,
   checkUrl, downloadUrl,
@@ -595,6 +595,8 @@ describe('download queue', () => {
     ['setQueueLimits', () => setQueueLimits({ global: 2, vps: null }), { url: '/api/queue/limits', method: 'PUT', body: { global: 2, vps: null } }],
     ['reorderQueue', () => reorderQueue(['m1', 'm2']), { url: '/api/queue/reorder', method: 'POST', body: { message_ids: ['m1', 'm2'] } }],
     ['startQueuedNow', () => startQueuedNow('m1'), { url: '/api/queue/start-now', method: 'POST', body: { message_id: 'm1' } }],
+    ['setStartAt', () => setStartAt('m1', '2026-12-28T01:00:00Z'), { url: '/api/queue/start-at', method: 'PUT', body: { message_id: 'm1', start_at: '2026-12-28T01:00:00Z' } }],
+    ['setStartAt (none)', () => setStartAt('m1', null), { url: '/api/queue/start-at', method: 'PUT', body: { message_id: 'm1', start_at: null } }],
     ['stopAllDownloads', () => stopAllDownloads(), { url: '/api/queue/stop-all', method: 'POST' }],
     ['resumeAllDownloads', () => resumeAllDownloads(), { url: '/api/queue/resume-all', method: 'POST' }],
   ])('%s hits the queue route and returns the state', async (_name, call, expected) => {
