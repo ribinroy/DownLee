@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense, type ReactNode } from 'react';
-import { Captions, Globe, Info } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
+import { PlayerControls, type PlayerMenuId, type PlayerPage, type XrControl } from './player/PlayerControls';
 import { VideoInfoPanel } from './VideoInfoPanel';
+import { useIdleControls } from '../hooks/useVideoState';
+import { useSeekPreviews } from '../hooks/useSeekPreviews';
 import { useSubtitleTracks, useDownloadProjection, useSaveDownloadProjection } from '../hooks/useMisc';
 import { loadVRPlayer, preloadVRPlayer } from '../lib/vrPreload';
 import { getSubtitleUrl, type SubtitleSource } from '../api/subtitles';
 import {
-  PROJECTIONS, detectProjection, fisheyeFov, recallProjection, rememberProjection, type Projection,
+  detectProjection, fisheyeFov, recallProjection, rememberProjection, type Projection,
 } from '../utils/vr';
+import { seekTo, setMuted, togglePlay } from '../utils/player';
+import { SEEK_STEP } from '../utils/playerGestures';
 
 const VRVideoPlayer = lazy(() => loadVRPlayer().then((m) => ({ default: m.VRVideoPlayer })));
 
@@ -18,9 +23,16 @@ export interface VideoPlayerProps {
   subtitles?: SubtitleSource;
   onError?: () => void;
   autoPlay?: boolean;
-  /** Extra controls rendered in the toolbar, after the player's own. */
+  /** Heading over the picture; `detail` is the small line under it. */
+  title?: string;
+  detail?: string;
+  /** Shows a close button. */
+  onClose?: () => void;
+  /** Extra controls at the top, before the close button (`PLAYER_BUTTON` gives them its look). */
   extraControls?: ReactNode;
-  className?: string;
+  /** Neighbouring files, for a chevron on either side. */
+  prev?: PlayerPage | null;
+  next?: PlayerPage | null;
 }
 
 const OFF = '';
@@ -36,9 +48,10 @@ const setTrackMode = (t: TextTrack, mode: TextTrackMode) => { t.mode = mode; };
  * renderer draws it - a flat video on a fitted plane, a VR one on a sphere -
  * so every file opens in the same player with the same controls, and a
  * projection switch never reloads or rewinds: the same element and the same
- * TextTrack feed every view.
+ * TextTrack feed every view. It fills whatever box it is put in, edge to
+ * edge, with the controls (`player/PlayerControls`) over the picture.
  */
-export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, extraControls, className }: VideoPlayerProps) {
+export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, title, detail, onClose, extraControls, prev, next }: VideoPlayerProps) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [aspect, setAspect] = useState<number | undefined>();
@@ -51,6 +64,12 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [infoOpen, setInfoOpen] = useState(false);
+  const [menu, setMenu] = useState<PlayerMenuId | null>(null);
+  const [held, setHeld] = useState(false);
+  const [xr, setXr] = useState<XrControl | null>(null);
+  // The previews wait for the first frame, so making them never delays it -
+  // and a file the browser can't play gets none.
+  const [started, setStarted] = useState(false);
   const canFullscreen = typeof document !== 'undefined' && !!document.fullscreenEnabled;
 
   useEffect(() => { preloadVRPlayer(); }, []);
@@ -63,7 +82,9 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
   const savePick = useSaveDownloadProjection(downloadId);
   const detected = useMemo(() => detectProjection(name, aspect), [name, aspect]);
   const projection: Projection = manual ?? serverPick.data?.projection ?? detected;
-  const vr = projection !== 'flat';
+
+  const { visible, wake, toggle } = useIdleControls(video, menu !== null || infoOpen || held);
+  const previews = useSeekPreviews(subtitles, started, () => videoRef.current?.currentTime ?? 0);
 
   // A new file resets the per-file state; done during render (React's
   // "adjusting state when a prop changes") rather than in an effect, so the
@@ -76,6 +97,8 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
     setAspect(undefined);
     setTrackId(OFF);
     setInfoOpen(false);
+    setMenu(null);
+    setStarted(false);
   }
 
   const pickProjection = (p: Projection) => {
@@ -113,10 +136,9 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
     return () => track.removeEventListener('cuechange', read);
   }, [video, trackId, tracks]);
 
-  // Fullscreen takes the whole player - toolbar included - so the subtitle
-  // and view pickers stay reachable, and the VR canvas resizes with the box.
-  // The button lives in the renderer's overlay (`onToggleFullscreen`); F
-  // toggles it from here.
+  // Fullscreen takes the whole player, controls and menus included, and the
+  // canvas resizes with the box. Not offered where the browser has no element
+  // fullscreen (an iPhone); there the player already fills the page.
   useEffect(() => {
     const onChange = () => setFullscreen(!!wrapRef.current && document.fullscreenElement === wrapRef.current);
     document.addEventListener('fullscreenchange', onChange);
@@ -130,123 +152,101 @@ export function VideoPlayer({ src, name, subtitles, onError, autoPlay = true, ex
     else void el.requestFullscreen().catch(() => {});
   };
 
+  // The keys work wherever the focus is, except where a key already means
+  // something: a form field, or Space on a button that has the focus.
   useEffect(() => {
-    if (!canFullscreen) return;
+    if (!video) return;
     const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
-      if (e.key === 'f' || e.key === 'F') {
-        e.preventDefault();
-        toggleFullscreen();
-      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (t?.closest('input, select, textarea')) return;
+      if (e.key === ' ' && t?.closest('button')) return;
+      const act = ({
+        ' ': () => togglePlay(video),
+        k: () => togglePlay(video),
+        m: () => setMuted(video, !video.muted),
+        f: canFullscreen ? toggleFullscreen : undefined,
+        arrowleft: () => seekTo(video, video.currentTime - SEEK_STEP),
+        arrowright: () => seekTo(video, video.currentTime + SEEK_STEP),
+      } as Record<string, (() => void) | undefined>)[e.key.toLowerCase()];
+      if (!act) return;
+      e.preventDefault();
+      act();
+      wake();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const closeInfo = useCallback(() => setInfoOpen(false), []);
+  const closeInfo = useCallback(() => { setInfoOpen(false); wake(); }, [wake]);
 
-  const setVideoEl = (el: HTMLVideoElement | null) => {
+  const setVideoEl = useCallback((el: HTMLVideoElement | null) => {
     videoRef.current = el;
     setVideo(el);
-  };
+  }, []);
 
   return (
-    <div ref={wrapRef} className={`relative ${className ?? ''} ${fullscreen ? 'bg-black flex flex-col h-full w-full' : ''}`}>
-      {/* Toolbar: view + subtitles. The renderer's overlay carries the playback controls, fullscreen included. */}
-      <div className={`flex items-center justify-end gap-2 flex-wrap ${fullscreen ? 'p-2 shrink-0' : 'mb-2'}`}>
-        {extraControls}
-        {subtitles && (
-          <button
-            type="button"
-            onClick={() => setInfoOpen(true)}
-            className="flex items-center gap-1.5 text-xs text-slate-300 hover:text-white bg-slate-800/80 hover:bg-slate-700 rounded-lg px-2 py-1.5"
-            title="Video details"
-            aria-label="Video details"
-          >
-            <Info className="w-4 h-4" />
-          </button>
-        )}
-        {tracks.length > 0 && (
-          <label className="flex items-center gap-1.5 text-xs text-slate-300 bg-slate-800/80 rounded-lg px-2 py-1.5" title="Subtitles">
-            <Captions className="w-4 h-4 text-slate-400" />
-            <select
-              value={trackId}
-              onChange={e => setTrackId(e.target.value)}
-              className="bg-transparent text-white outline-none max-w-[12rem]"
-              aria-label="Subtitles"
-            >
-              <option value={OFF}>Off</option>
-              {tracks.map(t => (
-                <option key={t.id} value={t.id}>
-                  {t.label}{t.kind === 'sidecar' ? ` (.${t.format})` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <label
-          className={`flex items-center gap-1.5 text-xs rounded-lg px-2 py-1.5 ${vr ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-800/80 text-slate-300'}`}
-          title={manual ? 'View (chosen for this file)' : 'View (guessed from the filename)'}
-        >
-          <Globe className={`w-4 h-4 ${vr ? 'text-cyan-400' : 'text-slate-400'}`} />
-          <select
-            value={projection}
-            onChange={e => pickProjection(e.target.value as Projection)}
-            className="bg-transparent text-white outline-none"
-            aria-label="View"
-          >
-            {PROJECTIONS.map(p => (
-              <option key={p.value} value={p.value}>
-                {p.label}{p.value === detected && detected !== 'flat' ? ' · auto' : ''}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+    <div
+      ref={wrapRef}
+      data-testid="player"
+      className={`relative w-full h-full overflow-hidden bg-black select-none ${visible ? '' : 'cursor-none [&_*]:cursor-none'}`}
+      onPointerMove={e => { if (e.pointerType !== 'touch') wake(); }}
+      onFocus={wake}
+    >
+      <video
+        ref={setVideoEl}
+        src={src}
+        autoPlay={autoPlay}
+        playsInline
+        className="hidden"
+        controlsList="nodownload"
+        crossOrigin="anonymous"
+        onError={onError}
+        onLoadedData={() => setStarted(true)}
+        onLoadedMetadata={e => {
+          const v = e.currentTarget;
+          if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
+        }}
+      >
+        {subtitles && tracks.map(t => (
+          <track
+            key={t.id}
+            id={`sub-${t.id}`}
+            kind="subtitles"
+            src={getSubtitleUrl(subtitles, t.id)}
+            srcLang={t.lang ?? undefined}
+            label={t.label}
+          />
+        ))}
+        Your browser does not support the video tag.
+      </video>
 
-      <div className={`relative bg-black overflow-hidden ${fullscreen ? 'flex-1 min-h-0' : 'rounded-xl shadow-2xl'}`}>
-        <video
-          ref={setVideoEl}
-          src={src}
-          autoPlay={autoPlay}
-          playsInline
-          className="hidden"
-          controlsList="nodownload"
-          crossOrigin="anonymous"
-          onError={onError}
-          onLoadedMetadata={e => {
-            const v = e.currentTarget;
-            if (v.videoWidth && v.videoHeight) setAspect(v.videoWidth / v.videoHeight);
-          }}
-        >
-          {subtitles && tracks.map(t => (
-            <track
-              key={t.id}
-              id={`sub-${t.id}`}
-              kind="subtitles"
-              src={getSubtitleUrl(subtitles, t.id)}
-              srcLang={t.lang ?? undefined}
-              label={t.label}
+      {video && (
+        <>
+          <Suspense
+            fallback={
+              <div className="absolute inset-0 flex items-center justify-center text-slate-400" role="status" aria-label="Loading player">
+                <Loader2 className="w-8 h-8 animate-spin motion-reduce:animate-none" />
+              </div>
+            }
+          >
+            <VRVideoPlayer
+              video={video} projection={projection} fisheyeFov={fisheyeFov(name)} subtitle={cue}
+              raiseSubtitle={visible} onTap={toggle} onXr={setXr}
             />
-          ))}
-          Your browser does not support the video tag.
-        </video>
-
-        {video && (
-          <div className="w-full" style={{ height: fullscreen ? '100%' : '70vh' }}>
-            <Suspense
-              fallback={
-                <div className="w-full h-full flex items-center justify-center text-slate-400">
-                  Loading VR player...
-                </div>
-              }
-            >
-              <VRVideoPlayer video={video} projection={projection} fisheyeFov={fisheyeFov(name)} subtitle={cue} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined} />
-            </Suspense>
-          </div>
-        )}
-      </div>
+          </Suspense>
+          <PlayerControls
+            video={video} visible={visible} onWake={wake} onHold={setHeld}
+            title={title} detail={detail} onClose={onClose} extraControls={extraControls} prev={prev} next={next}
+            menu={menu} onMenu={setMenu}
+            tracks={tracks} trackId={trackId} onTrack={setTrackId}
+            projection={projection} detected={detected} onProjection={pickProjection}
+            onInfo={subtitles ? () => setInfoOpen(true) : undefined}
+            xr={xr} fullscreen={fullscreen} onToggleFullscreen={canFullscreen ? toggleFullscreen : undefined}
+            aspect={aspect} previews={previews}
+          />
+        </>
+      )}
 
       {infoOpen && subtitles && (
         <VideoInfoPanel source={subtitles} name={name} onClose={closeInfo} />

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import * as api from '../../api';
@@ -7,9 +8,19 @@ import { FilePreviewModal } from './FilePreviewModal';
 
 // The player is its own component with its own tests; here it only has to
 // report what it was handed.
+type Page = { title: string; onClick: () => void } | null | undefined;
 vi.mock('../VideoPlayer', () => ({
-  VideoPlayer: ({ src, name, subtitles, onError }: { src: string; name: string; subtitles?: { path?: string }; onError?: () => void }) =>
-    <div data-testid="video-player" data-src={src} data-name={name} data-sub={subtitles?.path}><button onClick={onError}>fail</button></div>,
+  VideoPlayer: ({ src, name, title, detail, subtitles, onError, onClose, extraControls, prev, next }: {
+    src: string; name: string; title?: string; detail?: string; subtitles?: { path?: string }; onError?: () => void; onClose?: () => void;
+    extraControls?: ReactNode; prev?: Page; next?: Page;
+  }) => (
+    <div data-testid="video-player" data-src={src} data-name={name} data-sub={subtitles?.path}>
+      <h3>{title}</h3><p>{detail}</p>{extraControls}
+      {prev && <button title={prev.title} onClick={prev.onClick} />}
+      {next && <button title={next.title} onClick={next.onClick} />}
+      <button onClick={onError}>fail</button><button onClick={onClose}>close</button>
+    </div>
+  ),
 }));
 vi.mock('../../api', async (orig) => ({ ...(await orig<typeof api>()), ensureMediaToken: vi.fn() }));
 vi.mock('../../api/files', async (orig) => ({ ...(await orig<typeof files>()), readTextFile: vi.fn() }));
@@ -113,9 +124,12 @@ describe('FilePreviewModal - bodies by kind', () => {
     expect(player).toHaveAttribute('data-src', expect.stringContaining('/api/files/stream?path=%2Fd%2Fb.mp4'));
     expect(player).toHaveAttribute('data-name', 'b.mp4');
     expect(player).toHaveAttribute('data-sub', '/d/b.mp4');
-    // A video brings its own box, so the generic black frame is not drawn
-    expect(player.parentElement).toHaveClass('relative');
-    expect(player.parentElement).not.toHaveClass('bg-black');
+    // The whole page is the player's: no box, no second heading
+    expect(player.parentElement).toHaveClass('fixed', 'h-[100dvh]');
+    expect(document.querySelector('.max-w-6xl')).toBeNull();
+    expect(screen.getAllByRole('heading')).toHaveLength(1);
+    expect(screen.getByText('2.00 KB · /d/b.mp4')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download to this device' })).toHaveAttribute('href', expect.stringContaining('%2Fd%2Fb.mp4'));
   });
 
   it('an image is an <img>, audio an <audio>, a pdf an <iframe>', () => {
@@ -154,6 +168,19 @@ describe('FilePreviewModal - bodies by kind', () => {
     vi.mocked(files.readTextFile).mockRejectedValue(new Error('Permission denied'));
     renderModal(entry('c.txt'));
     expect(await screen.findByText('Permission denied')).toBeInTheDocument();
+  });
+});
+
+describe('FilePreviewModal - closing a video', () => {
+  it('Escape and the close button each close it once', () => {
+    const { onClose, unmount } = renderModal(entry('b.mp4'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByText('close'));
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect(document.body.style.overflow).toBe('hidden');
+    unmount();
+    expect(document.body.style.overflow).toBe('');
   });
 });
 

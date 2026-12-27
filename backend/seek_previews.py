@@ -69,8 +69,9 @@ def frame_times(duration):
     interval = preview_interval(duration)
     if interval is None:
         return []
-    # The epsilon keeps d / (d / 10) from rounding up to an eleventh sliver
-    count = max(1, math.ceil(duration / interval - 1e-6))
+    # A leftover of half a second or less (a 3900.008 s "65 minutes") gets no picture of
+    # its own; the last one covers it.
+    count = max(1, math.ceil((duration - 0.5) / interval))
     return [(n * interval + min((n + 1) * interval, duration)) / 2 for n in range(count)]
 
 

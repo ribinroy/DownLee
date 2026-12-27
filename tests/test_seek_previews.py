@@ -105,6 +105,9 @@ def test_an_unknown_length_has_no_pictures(duration):
 
 def test_no_length_rounds_up_to_an_eleventh_sliver():
     assert {len(sp.frame_times(d / 7)) for d in range(100 * 7, 3000 * 7, 13)} == {10}
+    # Containers rarely end on the dot
+    assert len(sp.frame_times(3900.008)) == 13
+    assert len(sp.frame_times(3910)) == 14
 
 
 # --- making them ----------------------------------------------------------------------

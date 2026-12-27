@@ -5,8 +5,13 @@ import { VideoPlayerModal } from './VideoPlayerModal';
 // The player itself has its own tests; here it only has to show up with the
 // right inputs.
 vi.mock('./VideoPlayer', () => ({
-  VideoPlayer: ({ src, name, subtitles }: { src: string; name: string; subtitles?: unknown }) =>
-    <div data-testid="player" data-src={src} data-name={name} data-subs={JSON.stringify(subtitles ?? null)} />,
+  VideoPlayer: ({ src, name, title, subtitles, onClose }: { src: string; name: string; title?: string; subtitles?: unknown; onClose?: () => void }) => (
+    <div data-testid="player" data-src={src} data-name={name} data-subs={JSON.stringify(subtitles ?? null)}>
+      <h3>{title}</h3>
+      <button onClick={onClose}>Close</button>
+      <button>Last</button>
+    </div>
+  ),
 }));
 
 afterEach(() => { delete (document as { fullscreenElement?: Element | null }).fullscreenElement; });
@@ -30,17 +35,42 @@ describe('VideoPlayerModal', () => {
     expect(document.body.style.overflow).toBe('');
   });
 
-  it('closes on the X button, the backdrop and Escape', () => {
+  it('fills the page edge to edge as a named dialog', () => {
+    render(<VideoPlayerModal isOpen onClose={() => {}} videoUrl="/v" title="Clip" />);
+    const dialog = screen.getByRole('dialog', { name: 'Clip' });
+    expect(dialog).toHaveClass('fixed', 'inset-x-0', 'top-0', 'h-[100dvh]', 'bg-black');
+    expect(dialog.className).not.toMatch(/max-w|rounded|\bp[xy]?-/);
+    expect(dialog).toContainElement(screen.getByTestId('player'));
+    expect(dialog.children).toHaveLength(1);
+  });
+
+  it('takes the focus, keeps Tab inside, and gives the focus back', () => {
+    const { rerender } = render(<><button>opener</button><VideoPlayerModal isOpen={false} onClose={() => {}} videoUrl="/v" title="Clip" /></>);
+    screen.getByText('opener').focus();
+    rerender(<><button>opener</button><VideoPlayerModal isOpen onClose={() => {}} videoUrl="/v" title="Clip" /></>);
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(screen.getByText('Last')).toHaveFocus();
+    fireEvent.keyDown(screen.getByText('Last'), { key: 'Tab' });
+    expect(screen.getByText('Close')).toHaveFocus();
+    // Focus dropped on the page (a closed menu): Tab comes back in
+    screen.getByText('Close').blur();
+    fireEvent.keyDown(document.body, { key: 'Tab' });
+    expect(screen.getByText('Close')).toHaveFocus();
+    rerender(<><button>opener</button><VideoPlayerModal isOpen={false} onClose={() => {}} videoUrl="/v" title="Clip" /></>);
+    expect(screen.getByText('opener')).toHaveFocus();
+  });
+
+  it('closes on the X button and Escape', () => {
     const onClose = vi.fn();
     render(<VideoPlayerModal isOpen onClose={onClose} videoUrl="/v" title="Clip" />);
-    fireEvent.click(screen.getByTitle('Close'));
+    fireEvent.click(screen.getByText('Close'));
     expect(onClose).toHaveBeenCalledTimes(1);
-    fireEvent.click(document.querySelector('.backdrop-blur-sm')!);
-    expect(onClose).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(onClose).toHaveBeenCalledTimes(2);
     fireEvent.keyDown(document, { key: 'Enter' });
-    expect(onClose).toHaveBeenCalledTimes(3);
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
   it('lets Escape leave fullscreen first; only the next one closes', () => {
