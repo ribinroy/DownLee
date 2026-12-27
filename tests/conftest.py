@@ -195,6 +195,20 @@ def movie_worker(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def media_worker(monkeypatch):
+    """The Jellyfin/Plex worker without its thread, and with every request
+    refused: a test that wants a server fakes `media_servers._request`."""
+    from backend import media_servers
+
+    def no_network(method, url, headers, body=None):
+        raise AssertionError(f'unexpected request: {method} {url}')
+    worker = media_servers.RefreshWorker(autostart=False)
+    monkeypatch.setattr(media_servers, '_worker', worker)
+    monkeypatch.setattr(media_servers, '_request', no_network)
+    return worker
+
+
+@pytest.fixture(autouse=True)
 def _reset_login_limiter():
     """The login limiter is a process-global singleton keyed by IP+username,
     and every test logs in from 127.0.0.1 as admin. Without this reset, one

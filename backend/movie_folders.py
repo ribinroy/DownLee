@@ -45,6 +45,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from backend import media_servers
 from backend.utils import find_tool, ytdlp_tool_args
 
 logger = logging.getLogger(__name__)
@@ -730,6 +731,7 @@ def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
             report['skipped'].append({'path': str(entry), 'reason': str(e)})
 
     if moved_names:
+        media_servers.path_changed(folder)
         # Records of the moved files learn where they went, so the downloads
         # list still finds, plays and thumbnails them.
         db = get_db()
@@ -941,6 +943,8 @@ def _theme_job(movie_dir, name=None, force=False, download_id=None, url=None):
         size=detail.get('size'), clip_start=detail.get('clip_start'), clip_from=detail.get('clip_from'),
         error=detail.get('error'), finished_at=datetime.utcnow())
     _emit_theme(download_id, row)
+    if status == 'done':
+        media_servers.path_changed(movie_dir)
     return {'status': status, 'theme_id': row['id'], 'download_id': download_id, **detail}
 
 
@@ -998,7 +1002,13 @@ def handle_event(download: dict, phase: str):
 
 def download_event(message_id, phase: str):
     """A download started or ended. Never raises and never blocks: the
-    handlers call this from their event loops and transfer threads."""
+    handlers call this from their event loops and transfer threads.
+
+    A finished one is also announced to Jellyfin/Plex, whatever the folder's
+    options (backend/media_servers.py)."""
+    if phase == 'done':
+        media_servers.download_finished(message_id)
+
     def run():
         from backend.database import get_db
         handle_event(get_db().get_download_by_message_id(message_id), phase)

@@ -10,6 +10,7 @@ from backend.config import JWT_SECRET
 from backend.database import get_db
 from backend import metrics
 from backend import download_queue
+from backend import media_servers
 from backend.web_app.base import (
     token_required, get_socketio, get_web_app,
     JWT_EXPIRY_DAYS, PASSWORD_CHANGE_ALLOWED_PATHS, FRONTEND_DIST,
@@ -210,6 +211,9 @@ class DownloadRoutesMixin:
                     db.update_download_by_message_id(message_id, status=status, speed=0, pending_time=None)
                 if status != download["status"]:
                     self.emit_status(message_id, status)
+                    if status == "done":
+                        # Settled here, not by the transfer: tell Jellyfin/Plex too
+                        media_servers.download_finished(message_id)
                     download_queue.kick()
             return jsonify({"file_status": result["file_status"], "status": status, "restarted": restarted})
 

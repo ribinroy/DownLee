@@ -76,13 +76,14 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
 |  |- utils/__init__.py             # Helpers (resolve_spec, encryption, MIME types)
 |  |- files.py                      # Filesystem service for the file explorer (mounts, listing, ops, thumbs)
 |  |- movie_folders.py              # Per-destination-folder movie folders (ABC.mp4 -> ABC/ABC.mp4) + theme.mp3 via yt-dlp
+|  |- media_servers.py              # Jellyfin/Plex: rescan a finished download's path (debounced worker, retries, path mappings)
 |  |- remote_files.py               # The VPS as a second explorer drive, over SFTP (`vps:` paths)
 |  |- file_transfers.py             # Background copy/move jobs for the explorer (progress, cancel)
 |  |- jobs.py                       # Maintenance job bodies + schedule store + JobScheduler thread
@@ -133,6 +134,7 @@ Main Thread
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
+|        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
 |        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
@@ -468,6 +470,9 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
 - `GET /api/jobs/schedules` - Every job with its schedule, last outcome and next fire time (plus the server's `tz`)
 - `PUT /api/jobs/schedules/<job_id>` - `{enabled?, time? 'HH:MM', days?: [0-6], options?: {...}}` (Monday = 0)
+- `GET /api/settings/media-servers` - `{servers: [{kind: jellyfin|plex, configured, url, has_token, enabled, full_scan_fallback, path_mappings: [{from, to}], last: {at, status: ok|skipped|retrying|error, message, scope: paths|full|null}|null, pending}]}`; the key itself is never returned (see *Media server refresh*)
+- `PUT /api/settings/media-servers/<kind>` (any of `{url, token, enabled, full_scan_fallback, path_mappings}`; what isn't sent is kept) / `DELETE` - the server's new state
+- `POST /api/settings/media-servers/<kind>/test` `{url?, token?}` -> `{success, name, version, libraries: [{name, paths}]}` or `{success: false, error}`; `POST .../<kind>/refresh` - full scan now, the outcome in `last`
 
 ### Duplicate finder (Settings → Storage)
 See *Duplicate finder* below. All take the secured view as `include_hidden`.
@@ -1430,6 +1435,50 @@ is the transport.
 - Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
   recorder and `_cut` for a copy (`worker.cuts` records the starts), so no test starts a thread that outlives its database or a real
   yt-dlp search; `_run` is faked where a theme fetch is exercised.
+
+## Media server refresh (Jellyfin / Plex)
+
+Settings → **Media servers** (tab id `media-servers`). A finished download is
+announced to every enabled server, so the title shows up without waiting for
+its scheduled scan. `backend/media_servers.py` owns it;
+`web_app/routes/media_servers.py` is the transport. Two settings:
+`media_servers` (config, key Fernet-encrypted) and `media_server_status` (last
+outcome per server) - separate, so the worker never rewrites the config.
+
+- **Trigger**: `movie_folders.download_event(id, 'done')` calls
+  `download_finished()`, which covers Telegram, yt-dlp and VPS whatever the
+  folder's options; so does the file-status route when skipping the last
+  missing file finishes a pull. A saved theme and an organise run that moved
+  something call `path_changed()`. All of them only drop a note in memory.
+- **Worker**: one lazy daemon thread; `tick(now)` does the work, so the tests
+  drive it without a thread or a clock (`autostart=False`). Notes are debounced
+  30 s after the last one, at most 120 s after the first. The download's path
+  is looked up **then**, not when noted, so a movie organised in between is
+  found where it is.
+- **Targeted, else full.** The server lists its libraries' folders. A mapped
+  path inside one: Jellyfin `POST /Library/Media/Updated` with all paths, Plex
+  `POST /library/sections/<id>/refresh?path=<folder>` per folder (a loose file
+  means its folder; 404/405 retries as the GET older servers take). A path
+  outside them all - usually a missing mapping - means a full scan, unless
+  `full_scan_fallback` is off (then `skipped`); so do more than `MAX_PATHS`.
+  Jellyfin accepts any path with a 204, which is why the libraries are
+  checked first. It also waits its own `LibraryMonitorDelay` (60 s by default)
+  before looking.
+- **Path mappings** (`{from: DownLee, to: server}`, longest prefix wins,
+  Windows targets keep their backslashes). Test connection lists the library
+  folders as the server sees them, which is what `to` has to match.
+- **Retries**: no answer, 5xx and 429 are tried again after 1, 5 and 15 min,
+  then recorded as `error`; the missed paths go along with the next finished
+  download (in memory - a restart drops them). A rejected key, a redirect or a
+  404 isn't retried. The download is never affected.
+- **The key** goes out only as a header (Jellyfin `Authorization: MediaBrowser
+  Token="..."` - `X-Emby-Token` and `api_key` are its legacy forms; Plex
+  `X-Plex-Token`). Redirects and proxies are not followed, exceptions are
+  turned into our own words (`http.client` quotes a rejected header), and a
+  stored key is refused for a new address until it is typed again. Status
+  messages count paths, never name them - a download may be secured.
+- Tests: the autouse `media_worker` fixture (conftest) gives every test a
+  threadless worker and makes any unfaked `_request` fail.
 
 ## Logging
 

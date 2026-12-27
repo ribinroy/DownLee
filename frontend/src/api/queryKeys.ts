@@ -18,6 +18,7 @@ export const qk = {
   duplicateStatus: (includeHidden: boolean) => ['duplicates', 'status', includeHidden] as const,
   duplicateResults: (scanId: string, search: string, includeHidden: boolean) =>
     ['duplicates', 'results', scanId, search, includeHidden] as const,
+  mediaServers: () => ['settings', 'media-servers'] as const,
   vrSettings: () => ['vr', 'settings'] as const,
   downloadProjection: (downloadId: number) => ['vr', 'projection', downloadId] as const,
   analytics: (days: number, groupBy: 'day' | 'hour', includeDeleted: boolean) =>

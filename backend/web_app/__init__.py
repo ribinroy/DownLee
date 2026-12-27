@@ -51,6 +51,7 @@ from backend.web_app.routes.speedtest import SpeedTestRoutesMixin
 from backend.web_app.routes.vr import VrRoutesMixin
 from backend.web_app.routes.folder_options import FolderOptionsRoutesMixin
 from backend.web_app.routes.duplicates import DuplicatesRoutesMixin
+from backend.web_app.routes.media_servers import MediaServersRoutesMixin
 
 
 # Python's mimetypes table predates .webmanifest on most distros; without this
@@ -89,6 +90,7 @@ class WebApp(
     VpsBrowseRoutesMixin, MediaRoutesMixin, RenameRulesRoutesMixin,
     FilesRoutesMixin, SpeedTestRoutesMixin, VrRoutesMixin, FolderOptionsRoutesMixin,
     DuplicatesRoutesMixin,
+    MediaServersRoutesMixin,
 ):
     def __init__(self, download_tasks, ytdlp_downloader=None, event_loop=None, telegram_downloader=None, vps_downloader=None):
         self.download_tasks = download_tasks
@@ -426,6 +428,7 @@ class WebApp(
         self.register_vr_routes()
         self.register_folder_options_routes()
         self.register_duplicates_routes()
+        self.register_media_servers_routes()
 
         # Serve frontend
         @self.app.route('/')
