@@ -1123,3 +1123,73 @@ def test_start_and_stop(tg):
         asyncio.set_event_loop(None)
     tg.stop()
     assert tg.client.disconnected == 1
+
+
+# --- the shared speed limit --------------------------------------------------
+
+def test_every_chunk_is_paid_for_and_a_pause_while_held_back_keeps_the_bytes(tg, db, sio, monkeypatch):
+    from backend import bandwidth as bw
+    paid = []
+
+    class Holding(bw.SpeedLimiter):
+        async def acquire_async(self, size, key=None):
+            paid.append((key, size))
+            if len(paid) == 2:
+                await super().acquire_async(500 * 1024 * 1024, key)
+
+    monkeypatch.setattr(th, 'limiter', Holding(load=lambda: {'limit': bw.MIN_LIMIT, 'rules': []}))
+
+    async def go():
+        ev = FakeEvent(tg.client, data=b'0123456789', name='v.mp4')
+        await tg._handle_new_file(ev)
+        task = tg.download_tasks[ev.id]
+        await settle(20)
+        assert paid == [(ev.id, 4), (ev.id, 4)] and not task.done()
+        tg.pause_download(ev.id)
+        await asyncio.wait({task}, timeout=2)
+        assert task.done()
+        path = th.DOWNLOAD_DIR / 'Videos' / 'v.mp4'
+        assert path.read_bytes() == b'01234567'
+        await tg.resume_download(ev.id)
+        await tg.download_tasks[ev.id]
+        assert path.read_bytes() == b'0123456789'
+        path.unlink()
+    run(go())
+
+
+def test_an_expired_file_reference_is_renewed_for_the_retry(tg, db, monkeypatch):
+    """A slow download can outlive Telegram's handle on the file; the retry
+    needs the message's new one, and carries on from the bytes on disk."""
+    from telethon.errors import FileReferenceExpiredError
+
+    async def no_sleep(_seconds):
+        await _real_sleep(0)
+    monkeypatch.setattr(th.asyncio, 'sleep', no_sleep)
+
+    async def go():
+        ev = FakeEvent(tg.client, data=b'0123456789', name='ref.mp4')
+        fresh = SimpleNamespace(data=b'0123456789')
+        seen = []
+        real = tg.client.iter_download
+
+        def spy(media, **kw):
+            seen.append(media)
+            return real(media, **kw)
+        tg.client.iter_download = spy
+
+        async def get_messages(chat_id, ids=None):
+            return SimpleNamespace(media=fresh)
+        tg.client.get_messages = get_messages
+        tg.client.chunk_failures = [(1, FileReferenceExpiredError(request=None))]
+        await tg._handle_new_file(ev)
+        await tg.download_tasks[ev.id]
+        assert seen == [ev.media, fresh] and tg.client.download_calls[-1] == 4
+        path = th.DOWNLOAD_DIR / 'Videos' / 'ref.mp4'
+        assert path.read_bytes() == b'0123456789'
+
+        async def broken(chat_id, ids=None):
+            raise ConnectionError('offline')
+        tg.client.get_messages = broken
+        assert await tg._fresh_media(ev.id) is None  # the retry goes ahead anyway
+        path.unlink()
+    run(go())

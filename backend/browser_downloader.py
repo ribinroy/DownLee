@@ -18,6 +18,10 @@ class BrowserDownloader:
     def __init__(self, download_dir: Path, progress_callback=None):
         self.download_dir = download_dir
         self.progress_callback = progress_callback
+        # async (bytes) -> None, called as bytes arrive: the shared speed limit
+        # (backend/bandwidth.py). Only the direct download goes through it;
+        # one the browser fetches itself can't be slowed from here.
+        self.throttle = None
         self._browser = None
         self._context = None
         self._page = None
@@ -288,7 +292,11 @@ class BrowserDownloader:
             }
 
             async with aiohttp.ClientSession() as session:
-                async with session.get(video_url, headers=headers) as response:
+                # aiohttp gives a request 5 minutes in total by default, which
+                # a download held to a speed limit easily outlasts; a stalled
+                # one is what should fail.
+                timeout = aiohttp.ClientTimeout(total=None, sock_connect=30, sock_read=60)
+                async with session.get(video_url, headers=headers, timeout=timeout) as response:
                     if response.status != 200:
                         return {'error': f'HTTP {response.status}'}
 
@@ -299,6 +307,8 @@ class BrowserDownloader:
                         async for chunk in response.content.iter_chunked(8192):
                             f.write(chunk)
                             downloaded += len(chunk)
+                            if self.throttle:
+                                await self.throttle(len(chunk))
 
                             if self.progress_callback and total_size:
                                 progress = (downloaded / total_size) * 100

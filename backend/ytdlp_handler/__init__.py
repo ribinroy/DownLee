@@ -17,6 +17,8 @@ from backend.web_app import get_socketio
 from backend import metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.utils import ytdlp_tool_args
+from backend.bandwidth import limiter
+from backend.ytdlp_governor import YtdlpGovernor
 
 logger = logging.getLogger(__name__)
 
@@ -298,6 +300,7 @@ class YtdlpDownloader:
                 self.emit_progress(message_id, progress, downloaded, total, speed, None)
 
             downloader = BrowserDownloader(output_dir, progress_callback)
+            downloader.throttle = lambda size: limiter.acquire_async(size, key=message_id)
             try:
                 result = await downloader.download(url)
                 return result
@@ -352,6 +355,7 @@ class YtdlpDownloader:
             output_template = str(output_dir / "%(title)s.%(ext)s")
             print(f"[yt-dlp] No custom title, using yt-dlp title")
 
+        governor = None
         try:
             print(f"[yt-dlp] Output dir: {output_dir}")
 
@@ -383,13 +387,19 @@ class YtdlpDownloader:
                 # Request specific format + best audio, or just the format if it has audio
                 cmd.extend(['-f', f'{format_id}+bestaudio/best/{format_id}'])
 
+            # Its share of the download speed limit (backend/ytdlp_governor.py)
+            governor = YtdlpGovernor(message_id)
+            cmd.extend(governor.args)
+
             cmd.append(url)
 
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT
+                stderr=asyncio.subprocess.STDOUT,
+                **governor.spawn_kwargs()
             )
+            governor.start()
             print(f"[yt-dlp] Process started: PID {process.pid}")
 
             self.processes[message_id] = process
@@ -418,7 +428,15 @@ class YtdlpDownloader:
                     # "already been downloaded" check below - a `continue`
                     # here used to skip it whenever the throttle was open.
                     if now - last_update >= 1 and not progress_info.get('complete'):
+                        if not last_update and governor.args and not governor.attached:
+                            logger.warning("yt-dlp did not load the speed limit plugin: %s keeps the "
+                                           "limit it started with and does not share it", message_id)
                         last_update = now
+                        held_to = governor.speed()
+                        if held_to:
+                            left = progress_info['total_bytes'] - progress_info['downloaded_bytes']
+                            progress_info['speed'] = held_to
+                            progress_info['pending_time'] = left / 1024 / held_to
 
                         db.update_download_by_message_id(
                             message_id,
@@ -532,6 +550,8 @@ class YtdlpDownloader:
             self.emit_status(message_id, 'failed', str(e))
             metrics.record_download_failed(source, 'exception')
         finally:
+            if governor:
+                await governor.close()
             self.processes.pop(message_id, None)
             self.download_tasks.pop(message_id, None)
 

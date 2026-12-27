@@ -9,7 +9,9 @@ import re
 import subprocess
 from datetime import datetime
 from telethon import TelegramClient, events, utils as tg_utils
-from telethon.errors import SessionPasswordNeededError
+from telethon.errors import (
+    FileReferenceExpiredError, FilerefUpgradeNeededError, SessionPasswordNeededError,
+)
 from telethon.tl.types import User as TgUser
 from backend.config import (
     API_ID, API_HASH, CHAT_ID, DOWNLOAD_DIR, MAX_RETRIES, SESSION_FILE,
@@ -20,6 +22,7 @@ from backend.utils import human_readable_size, get_media_folder
 from backend.web_app import get_socketio
 from backend import metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
+from backend.bandwidth import limiter
 
 CHANNELS_SETTING_KEY = 'telegram_channels'
 API_SETTING_KEY = 'telegram_api'
@@ -680,6 +683,17 @@ class TelegramDownloader:
                 if file_path:
                     await generate_thumbnails(download.get('id'), str(file_path), duration)
 
+    async def _fresh_media(self, message_id):
+        """The message's media with a new file reference, or None."""
+        download = get_db().get_download_by_message_id(message_id) or {}
+        chat_id = int(download['chat_id']) if download.get('chat_id') else self.default_chat_id()
+        try:
+            msg = await self.client.get_messages(chat_id, ids=message_id)
+        except Exception as e:  # noqa: BLE001 - the retry goes ahead regardless
+            logging.error(f"Failed to refresh Telegram message {message_id}: {e}")
+            return None
+        return msg.media if msg else None
+
     async def safe_download(self, event, path, entry, is_restart=False):
         """Downloads the media safely with live progress using chunk-based iteration."""
         db = get_db()
@@ -710,6 +724,7 @@ class TelegramDownloader:
 
         try:
             total_bytes = event.file.size or 0
+            media = event.media
 
             for attempt in range(1, MAX_RETRIES + 1):
                 if attempt > 1:
@@ -730,13 +745,17 @@ class TelegramDownloader:
                     partial.parent.mkdir(parents=True, exist_ok=True)
                     with open(path, mode) as f:
                         async for chunk in self.client.iter_download(
-                            event.media,
+                            media,
                             offset=resume_offset,
                             file_size=total_bytes,
                             request_size=524288,  # 512KB chunks
                         ):
                             f.write(chunk)
                             downloaded += len(chunk)
+                            # The shared speed limit. Telethon asks for the next
+                            # chunk only once this returns, so no request is
+                            # left waiting for an answer meanwhile.
+                            await limiter.acquire_async(len(chunk), key=message_id)
 
                             # Progress reporting (throttled to 1/sec)
                             now = datetime.now()
@@ -797,6 +816,11 @@ class TelegramDownloader:
                     error_msg = f"Attempt {attempt}/{MAX_RETRIES} failed: {str(e)}"
                     db.update_download_by_message_id(message_id, error=error_msg)
                     logging.error(error_msg)
+                    if isinstance(e, (FileReferenceExpiredError, FilerefUpgradeNeededError)):
+                        # Telegram's handle on the file lasts some hours, which
+                        # a speed-limited download can outlive. Retrying with
+                        # the same one never works; the message has a new one.
+                        media = await self._fresh_media(message_id) or media
                     # Back off rather than burning every attempt in half a
                     # minute: most failures here are the uplink dropping, and
                     # the retries are worth nothing if they all land while it

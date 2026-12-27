@@ -30,6 +30,7 @@ vi.mock('../components/UsersSettings', () => ({ UsersSettings: () => <div data-t
 vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () => <div data-testid="panel-renaming" /> }));
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
 vi.mock('../components/MediaServersSettings', () => ({ MediaServersSettings: () => <div data-testid="panel-media-servers" /> }));
+vi.mock('../components/SpeedLimitSettings', () => ({ SpeedLimitSettings: () => <div data-testid="panel-speed" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
 vi.mock('../components/DuplicateFinder', () => ({ DuplicateFinder: () => <div data-testid="panel-storage" /> }));
@@ -113,6 +114,7 @@ describe('SettingsPage - tab routing', () => {
     expectTab('Media servers', 'media-servers', 'panel-media-servers');
     expectTab('Network', 'network', 'panel-network');
     expectTab('Storage', 'storage', 'panel-storage');
+    expectTab('Speed limits', 'speed', 'panel-speed');
     fireEvent.click(nav().getByRole('button', { name: /^Cookies/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/settings/cookies');
     expect(await screen.findByRole('button', { name: 'Save Cookies' })).toBeInTheDocument();
@@ -333,7 +335,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(14);
+    expect(switches).toHaveLength(15);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -341,7 +343,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'storage']);
+      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });

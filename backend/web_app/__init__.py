@@ -49,6 +49,7 @@ from backend.web_app.routes.rename_rules import RenameRulesRoutesMixin
 from backend.web_app.routes.files import FilesRoutesMixin
 from backend.web_app.routes.speedtest import SpeedTestRoutesMixin
 from backend.web_app.routes.vr import VrRoutesMixin
+from backend.web_app.routes.speed_limits import SpeedLimitRoutesMixin
 from backend.web_app.routes.folder_options import FolderOptionsRoutesMixin
 from backend.web_app.routes.duplicates import DuplicatesRoutesMixin
 from backend.web_app.routes.media_servers import MediaServersRoutesMixin
@@ -91,6 +92,7 @@ class WebApp(
     FilesRoutesMixin, SpeedTestRoutesMixin, VrRoutesMixin, FolderOptionsRoutesMixin,
     DuplicatesRoutesMixin,
     MediaServersRoutesMixin,
+    SpeedLimitRoutesMixin,
 ):
     def __init__(self, download_tasks, ytdlp_downloader=None, event_loop=None, telegram_downloader=None, vps_downloader=None):
         self.download_tasks = download_tasks
@@ -429,6 +431,7 @@ class WebApp(
         self.register_folder_options_routes()
         self.register_duplicates_routes()
         self.register_media_servers_routes()
+        self.register_speed_limit_routes()
 
         # Serve frontend
         @self.app.route('/')

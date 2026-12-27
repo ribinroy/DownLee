@@ -209,6 +209,16 @@ def media_worker(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_speed_limiter():
+    """The speed limiter is process-global and caches its settings, which
+    would otherwise carry one test's limit into the next one's downloads."""
+    from backend.bandwidth import limiter
+    limiter.reset()
+    yield
+    limiter.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_login_limiter():
     """The login limiter is a process-global singleton keyed by IP+username,
     and every test logs in from 127.0.0.1 as admin. Without this reset, one

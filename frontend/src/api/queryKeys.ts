@@ -19,6 +19,7 @@ export const qk = {
   duplicateResults: (scanId: string, search: string, includeHidden: boolean) =>
     ['duplicates', 'results', scanId, search, includeHidden] as const,
   mediaServers: () => ['settings', 'media-servers'] as const,
+  speedLimits: () => ['settings', 'speed-limits'] as const,
   vrSettings: () => ['vr', 'settings'] as const,
   downloadProjection: (downloadId: number) => ['vr', 'projection', downloadId] as const,
   analytics: (days: number, groupBy: 'day' | 'hour', includeDeleted: boolean) =>
