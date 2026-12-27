@@ -29,6 +29,13 @@ export interface ThemeUpdate {
   theme: import('./index').ThemeRecord;
 }
 
+/** A download's file was renamed. `bulk`: a whole library folder was - refetch. */
+export interface RenamedUpdate extends Partial<Pick<Download, 'id' | 'file' | 'subfolder' | 'file_deleted' | 'theme'>> {
+  message_id?: string | null;
+  bulk?: boolean;
+  count?: number;
+}
+
 export interface FileCountUpdate {
   message_id: string;
   file_count: number;
@@ -49,6 +56,8 @@ export interface SocketHandlers {
   onFileCount?: (data: FileCountUpdate) => void;
   /** A movie's theme song started, finished or failed (movie folders). */
   onTheme?: (data: ThemeUpdate) => void;
+  /** A download was renamed, from the list, the explorer or the rename rules. */
+  onRenamed?: (data: RenamedUpdate) => void;
   onStats: (data: Stats) => void;
   /** The download queue changed (limits, order, or who is waiting). */
   onQueueChanged?: () => void;
@@ -86,6 +95,7 @@ export function connectSocket(handlers: SocketHandlers): Socket {
   socket.on('download:meta', handlers.onMeta);
   if (handlers.onFileCount) socket.on('download:files', handlers.onFileCount);
   if (handlers.onTheme) socket.on('download:theme', handlers.onTheme);
+  if (handlers.onRenamed) socket.on('download:renamed', handlers.onRenamed);
   socket.on('stats', handlers.onStats);
   if (handlers.onQueueChanged) socket.on('queue:changed', handlers.onQueueChanged);
 

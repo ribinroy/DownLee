@@ -43,6 +43,15 @@ TRANSFER_BATCH = 64       # concurrent requests per batch
 FILE_STATES = ('paused', 'skipped')
 
 
+def _shown_path(local: Path, root: Path) -> str:
+    """A pulled file's path below its pull's folder - just its name when it
+    was pulled on its own into a folder that has been renamed since."""
+    try:
+        return local.relative_to(root).as_posix()
+    except ValueError:
+        return local.name
+
+
 class _FileSkipped(Exception):
     """The file being transferred was paused or skipped: keep its bytes, move on."""
 
@@ -350,8 +359,14 @@ class VpsDownloader:
         if is_dir:
             # A file already pulled on its own carries its renamed name: count
             # that copy (and resume it) rather than fetch it again beside it.
-            from backend.web_app.helpers import existing_variant
+            # The same goes for one renamed by hand since.
+            from backend.web_app.helpers import existing_variant, pulled_copies
             files = [(rfile, rsize, existing_variant(lp)) for rfile, rsize, lp in files]
+            if any(not lp.exists() for _r, _s, lp in files):
+                copies = pulled_copies(remote_path)
+                files = [(rfile, rsize, lp if lp.exists() else
+                          copies.get(remote_path.rstrip('/') + rfile[len(src.rstrip('/')):], lp))
+                         for rfile, rsize, lp in files]
         root = self._local_destination(src, base, strip_prefix, local_name)
         return {'files': files, 'is_dir': is_dir, 'src': src, 'local_name': local_name, 'root': root}
 
@@ -394,7 +409,7 @@ class VpsDownloader:
                 local_size = lp.stat().st_size if lp.exists() else 0
             except OSError:
                 local_size = 0
-            rel = lp.relative_to(root).as_posix() if plan['is_dir'] else lp.name
+            rel = _shown_path(lp, root) if plan['is_dir'] else lp.name
             if lp.exists() and local_size >= size:
                 state = 'done'
             elif decided.get(rel) in FILE_STATES:
@@ -498,7 +513,7 @@ class VpsDownloader:
             root = plan['root']
 
             def rel(lp):
-                return lp.relative_to(root).as_posix() if is_dir else lp.name
+                return _shown_path(lp, root) if is_dir else lp.name
 
             # The same dict the file-status route edits while this runs
             record = db.get_download_by_message_id(message_id) or {}

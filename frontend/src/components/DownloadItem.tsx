@@ -21,6 +21,7 @@ import {
   Zap,
   X,
   Files,
+  Pencil,
 } from 'lucide-react';
 import ReactTimeAgo from 'react-time-ago';
 import { useNavigate } from 'react-router-dom';
@@ -31,6 +32,7 @@ import { formatBytes, formatTime, formatSpeed } from '../utils/format';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { TransferFilesModal } from './TransferFilesModal';
+import { RenameDownloadModal } from './RenameDownloadModal';
 import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
@@ -235,6 +237,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   // A VPS folder pull (multi-file torrent): its files open in a modal
   const multiFile = download.downloaded_from === 'vps' && (download.file_count ?? 0) > 1;
   const [filesOpen, setFilesOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [videoPlayerOpen, setVideoPlayerOpen] = useState(false);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [checkingVideo, setCheckingVideo] = useState(false);
@@ -798,6 +801,19 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                 </>
               )}
+              {download.status === 'done' && (
+                <div className="group relative">
+                  <button
+                    onClick={() => setRenameOpen(true)}
+                    className="p-2 bg-slate-600/30 hover:bg-slate-600/50 text-slate-300 rounded-lg transition-colors"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
+                    Rename
+                  </div>
+                </div>
+              )}
               <div className="group relative">
                 <button
                   onClick={() => setConfirmAction('delete')}
@@ -1032,6 +1048,15 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </button>
               </>
             )}
+            {download.status === 'done' && (
+              <button
+                onClick={() => setRenameOpen(true)}
+                aria-label="Rename"
+                className="p-1.5 bg-slate-600/30 text-slate-300 rounded-lg"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
+            )}
             {/* Delete button */}
             <button
               onClick={() => setConfirmAction('delete')}
@@ -1072,6 +1097,8 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       />
 
       {filesOpen && <TransferFilesModal download={download} onClose={() => setFilesOpen(false)} />}
+
+      {renameOpen && <RenameDownloadModal download={download} onClose={() => setRenameOpen(false)} />}
 
       {/* Video Player Modal */}
       {videoUrl && (

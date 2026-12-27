@@ -210,8 +210,10 @@ export const listFiles = (path?: string, showHidden = false) =>
 export const createFolder = (path: string, name: string) =>
   filesRequest<{ entry: FileEntry }>('/mkdir', { path, name });
 
+/** `downloads`: how many rows of the downloads list followed; `warnings`: what
+ *  still points at the old path (a source's destination folder). */
 export const renamePath = (path: string, name: string) =>
-  filesRequest<{ entry: FileEntry }>('/rename', { path, name });
+  filesRequest<{ entry: FileEntry; downloads?: number; warnings?: string[] }>('/rename', { path, name });
 
 /** Default is a move to the mount's trash; `permanent` unlinks for real. */
 export const deletePaths = (paths: string[], permanent = false) =>

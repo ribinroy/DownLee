@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { connectSocket, disconnectSocket, type StatusUpdate } from '../api/socket';
 import { qk } from '../api/queryKeys';
+import { applyRenamed } from './useRenameDownload';
 import type { Download, DownloadsResponse, QueueState } from '../types';
 
 type DownloadsCache = InfiniteData<DownloadsResponse> | undefined;
@@ -100,6 +101,7 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       onTheme: (t) => patchDownloads(list => list.map(d => (
         d.message_id !== t.message_id || (t.theme.status !== 'done' && t.theme.status !== 'running'
           && d.theme?.status === 'done') ? d : { ...d, theme: t.theme }))),
+      onRenamed: (r) => applyRenamed(qc, r),
       onStats: (stats) => qc.setQueryData(qk.stats(), stats),
       onQueueChanged: refreshQueue,
       onConnect: () => {

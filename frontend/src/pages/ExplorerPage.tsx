@@ -329,7 +329,10 @@ export function ExplorerPage() {
     setRenaming(null);
     if (!name || name === entry.name) return;
     try {
-      await renameMut.mutateAsync({ path: entry.path, name });
+      const { warnings } = await renameMut.mutateAsync({ path: entry.path, name });
+      if (warnings?.length) {
+        notify({ type: 'info', title: 'Renamed, but check this', message: warnings.join('\n'), duration: 10000 });
+      }
     } catch (e) {
       notify({ type: 'error', title: 'Rename failed', message: (e as Error).message, duration: 7000 });
     }

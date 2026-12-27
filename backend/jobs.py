@@ -74,7 +74,8 @@ def run_sync_thumbnails():
             dl_id = dl['id']
             thumb_dir = SCREENSHOTS_DIR / str(dl_id)
             has_thumbs = thumb_dir.exists() and any(thumb_dir.glob('*.jpg'))
-            file_path = find_file(file_name, dl.get('downloaded_from'), dl.get('url'))
+            file_path = find_file(file_name, dl.get('downloaded_from'), dl.get('url'),
+                                  dl.get('subfolder'), dl.get('dest_base'))
 
             # File missing, thumbnails exist -> delete orphans
             if not file_path and has_thumbs:

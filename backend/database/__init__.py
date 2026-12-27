@@ -905,6 +905,46 @@ class DatabaseManager:
         finally:
             self.close_session()
 
+    def get_download_locations(self):
+        """Only the columns that say where each live download's file is - a
+        rename looks through the whole library for records it affects."""
+        cols = ('id', 'message_id', 'file', 'status', 'subfolder', 'dest_base',
+                'downloaded_from', 'url', 'file_deleted')
+        session = self.get_session()
+        try:
+            rows = session.query(*(getattr(Download, c) for c in cols)).filter(
+                Download.deleted_at == None).order_by(Download.id).all()  # noqa: E711
+            return [dict(zip(cols, r)) for r in rows]
+        finally:
+            self.close_session()
+
+    def apply_rename(self, updates, theme_dirs=()):
+        """A rename's record changes, all or nothing: {download id: fields},
+        and [(old folder, new folder)] for the theme log. -> the updated rows"""
+        from sqlalchemy import or_
+        session = self.get_session()
+        try:
+            rows = []
+            for download_id, fields in updates.items():
+                row = session.query(Download).filter_by(id=download_id).one()
+                _apply_download_update(row, fields)
+                rows.append(row)
+            moved = set()
+            for old, new in theme_dirs:
+                for theme in session.query(ThemeDownload).filter(or_(
+                        ThemeDownload.movie_dir == old,
+                        ThemeDownload.movie_dir.startswith(old + '/', autoescape=True))).all():
+                    if theme.id not in moved:
+                        moved.add(theme.id)
+                        theme.movie_dir = new + theme.movie_dir[len(old):]
+            session.commit()
+            return [r.to_dict() for r in rows]
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            self.close_session()
+
     def delete_download(self, file):
         """Soft delete a download entry by filename"""
         session = self.get_session()
@@ -1892,6 +1932,19 @@ class DatabaseManager:
         try:
             rows = session.query(Download).filter_by(
                 downloaded_from='vps', url=remote_path, deleted_at=None
+            ).order_by(Download.updated_at.desc()).all()
+            return [d.to_dict() for d in rows]
+        finally:
+            self.close_session()
+
+    def get_vps_downloads_under(self, remote_dir: str) -> list:
+        """Finished, live VPS downloads of files below this remote folder."""
+        session = self.get_session()
+        try:
+            rows = session.query(Download).filter(
+                Download.downloaded_from == 'vps', Download.status == 'done',
+                Download.deleted_at == None,  # noqa: E711
+                Download.url.startswith(remote_dir.rstrip('/') + '/', autoescape=True),
             ).order_by(Download.updated_at.desc()).all()
             return [d.to_dict() for d in rows]
         finally:

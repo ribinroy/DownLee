@@ -572,3 +572,24 @@ def test_rtorrent_rename_is_a_clear_refusal(client, db, auth, monkeypatch):
                       json={'client': 'rtorrent', 'hash': 'ab', 'name': 'x'})
     assert res.status_code in (400, 502)
     assert "can't rename" in res.get_json()['error']
+
+
+def test_a_torrent_whose_folder_was_renamed_here_is_not_pulled_again(
+        client, db, configured, vps, monkeypatch, tmp_path):
+    """The whole torrent was pulled and its folder renamed since: its files
+    read as here, and one that is missing goes into the renamed folder."""
+    base = tmp_path / 'tv'
+    (base / 'My Show' / 'S01').mkdir(parents=True)
+    (base / 'My Show' / 'S01' / 'ep01.mkv').write_bytes(b'x' * 10)
+    db.add_download(file='My Show', status='done', downloaded_from='vps', message_id='m-1',
+                    url='/dl/Show', progress=100, dest_base=str(base))
+    monkeypatch.setattr(troute, 'torrent_details', lambda c, h: _details())
+    files = client.get('/api/torrent/details?client=qbittorrent&hash=h1',
+                       headers=configured).get_json()['files']
+    assert files[0]['downlee']['on_disk'] is True
+    body = {'client': 'qbittorrent', 'hash': 'h1', 'indices': [0]}
+    assert client.post('/api/torrent/files/download', headers=configured,
+                       json=body).get_json()['skipped'] == [{'index': 0}]
+    (base / 'My Show' / 'S01' / 'ep01.mkv').unlink()
+    client.post('/api/torrent/files/download', headers=configured, json=body)
+    assert vps.calls == [('/dl/Show/S01/ep01.mkv', 10, str(base / 'My Show' / 'S01'))]

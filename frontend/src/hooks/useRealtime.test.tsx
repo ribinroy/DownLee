@@ -114,6 +114,22 @@ describe('useRealtime', () => {
     expect(rows(ALL).find(d => d.message_id === 'b')!.theme!.status).toBe('not_found');
   });
 
+  it('a rename lands on its row by id - only the fields it carries - and drops what was read from the old path', () => {
+    const { handlers, invalidate, rows, client } = mount();
+    client.setQueryData(ALL, makeDownloadPages([a], [{ ...b, subfolder: 'Old', thumb_count: 4 }]));
+    act(() => handlers.onRenamed!({ id: 2, message_id: 'b', file: 'New.mkv', subfolder: 'New', file_deleted: false }));
+    expect(rows(ALL).find(d => d.id === 2)).toMatchObject({ file: 'New.mkv', subfolder: 'New', thumb_count: 4 });
+    expect(rows(ON_DISK)[0].file).toBe('New.mkv');
+    expect(rows(ALL).find(d => d.id === 1)!.file).toBe(a.file);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['subtitles'] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['downloads'] });
+    // The rename rules' event names only the file
+    act(() => handlers.onRenamed!({ id: 2, message_id: 'b', file: 'Rule.mkv' }));
+    expect(rows(ALL).find(d => d.id === 2)).toMatchObject({ file: 'Rule.mkv', subfolder: 'New' });
+    act(() => handlers.onRenamed!({ bulk: true, count: 200 }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['downloads'] });
+  });
+
   it('stats replace the stats cache; queue:changed only refetches the queue', () => {
     const { handlers, invalidate, client } = mount();
     const stats = makeStats({ total_speed: 77 });

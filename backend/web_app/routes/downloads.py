@@ -213,6 +213,26 @@ class DownloadRoutesMixin:
                     download_queue.kick()
             return jsonify({"file_status": result["file_status"], "status": status, "restarted": restarted})
 
+        @self.app.route("/api/downloads/<int:download_id>/rename", methods=["GET", "POST"])
+        @token_required
+        def download_rename_route(download_id):
+            """GET: what a rename would touch - {name, ext, is_dir, path,
+            folder, sidecars} - or why it can't be done.
+            POST {name}: rename the file (or folder) on disk and the record;
+            the extension is kept. The path is never taken from the client.
+            -> {renamed, download, path, folder, sidecars, note}"""
+            from backend import download_rename
+            from backend.files import FsError
+            try:
+                if request.method == "GET":
+                    return jsonify(download_rename.describe(download_id))
+                result = download_rename.rename_download(
+                    download_id, (request.get_json(silent=True) or {}).get("name"))
+                self._annotate_downloads([result["download"]])
+                return jsonify(result)
+            except FsError as e:
+                return jsonify({"error": e.message}), e.status
+
         @self.app.route("/api/retry", methods=["POST"])
         @token_required
         def api_retry():

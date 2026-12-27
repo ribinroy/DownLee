@@ -13,6 +13,7 @@ Two rules the whole suite depends on:
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -165,6 +166,15 @@ class _RecordingWorker:
     def snapshot(self):
         return {'current': None, 'running': [], 'recent': [],
                 'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
+
+    @contextmanager
+    def hold(self, paths):
+        yield
+
+    def take_themes(self, folder):
+        taken = [j for j in self.jobs if j[0][0] == 'theme' and (j[0][1] + '/').startswith(folder + '/')]
+        self.jobs = [j for j in self.jobs if j not in taken]
+        return [{'target': k[1], 'force': a[2]} for k, _f, a in taken]
 
     def keys(self):
         return [k for k, _f, _a in self.jobs]

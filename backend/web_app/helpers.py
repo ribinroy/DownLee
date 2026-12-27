@@ -2,9 +2,10 @@
 from pathlib import Path
 
 
-def candidate_file_paths(download, file_name):
+def candidate_file_paths(download, file_name, spec=None):
     """Possible on-disk locations for a download's file, most specific first
-    (the source's configured destination folder, then the defaults)."""
+    (the source's configured destination folder, then the defaults). `spec` is
+    the source's resolve_spec() when the caller already has it."""
     from backend.config import DOWNLOAD_DIR
     from backend.utils import resolve_spec
     source = download.get("downloaded_from") or 'telegram'
@@ -14,7 +15,8 @@ def candidate_file_paths(download, file_name):
     ]
     if source == 'vps':
         paths.insert(0, DOWNLOAD_DIR / "VPS" / file_name)
-    spec = resolve_spec(source, path=download.get("url") if source == 'vps' else None)
+    if spec is None:
+        spec = resolve_spec(source, path=download.get("url") if source == 'vps' else None)
     if spec.get("folder"):
         paths.insert(0, Path(spec["folder"]) / file_name)
     # A VPS transfer started with an explicit destination (e.g. a torrent
@@ -48,6 +50,20 @@ def existing_variant(path, source='vps'):
     except Exception:  # noqa: BLE001 - a broken rule must not break a listing
         return path
     return alt if alt != path and alt.exists() else path
+
+
+def pulled_copies(remote_dir):
+    """{remote file: local path} for the files below `remote_dir` that were
+    pulled one by one and are still here - wherever they have been renamed to
+    since, so pulling the whole folder doesn't fetch them again."""
+    from backend.database import get_db
+    from backend.rename import find_current_path
+    out = {}
+    for d in get_db().get_vps_downloads_under(remote_dir):
+        path = find_current_path(d) if d["url"] not in out else None
+        if path and path.is_file():
+            out[d["url"]] = path
+    return out
 
 
 def local_copy_exists(download):
