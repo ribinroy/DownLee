@@ -163,6 +163,7 @@ Main Thread
 |        |                          #   SeekBar (drag, preview bubble), PlayerMenu (sheet / popover)
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
 |        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, gestures, WebXR, subtitle plane
+|        |- ShortcutsHelp.tsx       # `?` on the downloads list: its keyboard shortcuts
 |        |- Toast.tsx               # Toast notifications
 |        |- Tooltip.tsx             # Tooltip component
 |        '- ConfirmDialog.tsx       # Confirmation dialog
@@ -921,8 +922,49 @@ All API access goes through **React Query** (`@tanstack/react-query`):
 - Per-domain hooks in `frontend/src/hooks/` (`useDownloads`, `useTorrents`, `useVps`, `useTelegram`, `useSettings`, `useMisc`) wrap the `api/index.ts` fetchers — queries via `useQuery`/`useInfiniteQuery`, writes via `useMutation` with `onSuccess` invalidation. `api/index.ts` remains the transport layer.
 - **Realtime** (`hooks/useRealtime.ts`, mounted once in `Layout`): Socket.IO events **patch the query cache** via `setQueryData` (no refetch) — `download:new/progress/status/deleted/meta` update the `['downloads']` infinite-query pages; `stats` updates `qk.stats()`; a (re)connect invalidates once to resync.
 - **The downloads list keeps its scroll position** across pages: `DownloadsPage` saves `window.scrollY` into Layout's `downloadsScroll` ref when it unmounts (Layout also holds the filters and loaded pages, so the rows are there at once) and restores it on mount; a `?q=` link starts at the top. The search box is focused with `preventScroll`, or it would undo it.
+- **The downloads list by keyboard**: see *Downloads list shortcuts* below.
 - Live panels use `refetchInterval` (torrent list 20s) instead of `setInterval`.
 - Imperative/on-demand calls stay direct (FolderBrowser `browseVps`/`browseLocal`, `checkVideoFile`, URL builders, `setToken`).
+
+## Downloads list shortcuts
+
+↓/J and ↑/K move, Enter plays or opens, O opens the folder, F2 renames, R
+retries (or resumes a paused one), S stops, Delete deletes after asking, `/`
+goes to the search box, Esc leaves it (or the list), `?` lists them.
+`hooks/useListKeys.ts` owns the highlight and the one key listener;
+`utils/listKeys.ts` holds the decisions (pure, tested) and `SHORTCUTS`, which
+`components/ShortcutsHelp.tsx` shows - a new key is added in both `KEYS` and there.
+
+- **One path with the buttons.** `offeredActions()` (`utils/downloadActions.ts`)
+  says what a row offers; `DownloadItem` draws its buttons from it and its
+  `act(action)` calls the same handlers. Where there is no button, `whyNot()`
+  gives the reason and one short toast says it. A new row action goes there, not
+  into a second condition.
+- **The highlight is the real focus**: rows are `role="listitem"` with a roving
+  `tabIndex`, the active one `aria-current`. It shows only once a key is used
+  (`pointerdown` or focus elsewhere ends it), and without it no action key does
+  anything. The page still focuses the search box on load: Down goes into the
+  list, Esc just leaves. The keyboard enters at the row last used if it is on
+  screen (`downloadsRow` in Layout, so also after another page), else the first
+  one on screen.
+- **It follows the download, not the position**; if that one goes, the next row,
+  and in a new search/filter/sort the first.
+- **Any open layer blocks every key**, whoever opened it: `overlayOpen()` looks
+  for `role="dialog|alertdialog|menu|listbox"` or `data-blocks-keys`. So **every
+  modal needs its role** - a test fails for a `fixed inset-0` component without
+  one. The listener is capturing, so it asks before the dialog's own Escape has
+  taken it off the page. When a dialog closes and the focus falls to the body,
+  the row takes it back (MutationObserver on the body's children).
+- Keys are told by `e.key` (`/` and `?` may need Shift or AltGr), letters by
+  position only on layouts without Latin ones. Ctrl/Cmd/Alt, Shift+letter, IME
+  composition and typing are left alone; key repeat only moves. Enter on a
+  focused button or link stays that button's.
+- Scrolling keeps a row below the header (`data-page-header`) and above the
+  floating buttons it would lie under (`data-floating-button`, measured).
+- While keys are in use (`lib/inputMode.ts`) a row sliding under a resting mouse
+  doesn't open its thumbnail preview; in an open preview only ←/→ step through.
+- The hints (in the empty search box, and the keyboard button beside the sort
+  selects) are `sm:` and `pointer-fine:` only - nothing on phones or tablets.
 
 ## PWA
 

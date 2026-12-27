@@ -224,7 +224,7 @@ export function FolderBrowser({
 
   return createPortal(
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl flex flex-col max-h-[80vh]">
+      <div role="dialog" aria-modal="true" aria-label={title || 'Select a folder'} className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl flex flex-col max-h-[80vh]">
         {/* Header */}
         <div className="flex items-center gap-2 p-4 border-b border-slate-700">
           <button

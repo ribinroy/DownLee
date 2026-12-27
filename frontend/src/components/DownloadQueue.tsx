@@ -511,7 +511,7 @@ export function DownloadQueueButton({ showSecured, onStop, className = '' }: {
 
   return (
     <>
-      <div className={`group fixed right-4 sm:right-6 z-40 ${className}`}>
+      <div data-floating-button className={`group fixed right-4 sm:right-6 z-40 ${className}`}>
         <button
           onClick={() => setOpen(true)}
           aria-label={`Download queue: ${label}`}

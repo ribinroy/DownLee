@@ -375,7 +375,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
 
   return createPortal(
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-3 sm:p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl max-h-[90vh] flex flex-col">
+      <div role="dialog" aria-modal="true" aria-label="Add URL Download" className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-3 sm:p-4 border-b border-slate-700">
           <div className="flex items-center gap-2">

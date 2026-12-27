@@ -19,6 +19,7 @@ import { useVpsConfig, useVpsFolders } from '../hooks/useVps';
 import { useErrorAction } from '../hooks/useErrorAction';
 import { errorInfoOf } from '../api/apiError';
 import { openAddUrl } from '../lib/addUrl';
+import type { LastRow } from '../hooks/useListKeys';
 import { useRealtime, type RealtimeCallbacks } from '../hooks/useRealtime';
 import { applyUpdate } from '../lib/pwa';
 import { formatStartAt } from '../utils/startAt';
@@ -58,6 +59,8 @@ export interface LayoutContext {
   vpsReady: boolean;
   /** Where the downloads list was scrolled to when it was last left. */
   downloadsScroll: RefObject<number>;
+  /** The row the keyboard was last on there. */
+  downloadsRow: RefObject<LastRow | null>;
 }
 
 export function useLayoutContext() {
@@ -78,6 +81,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const [filter, setFilter] = useState<DownloadFilter>('all');
   // Kept here, like the filters and the loaded pages, to outlive the page
   const downloadsScroll = useRef(0);
+  const downloadsRow = useRef<LastRow | null>(null);
 
   // Secured/hidden state (driven by secured sources/folders)
   const [showSecured, setShowSecured] = useState(false);
@@ -253,13 +257,13 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     filter, setFilter,
     loadMore, onRetry, onStop, onPause, onResume, onDelete,
     showSecured, refreshDownloads: () => { downloadsQuery.refetch(); },
-    vpsReady, downloadsScroll,
+    vpsReady, downloadsScroll, downloadsRow,
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
       {/* Fixed Header */}
-      <div className="fixed top-0 left-0 right-0 z-40 bg-slate-900/80 backdrop-blur-xl border-b border-slate-700/50">
+      <div data-page-header className="fixed top-0 left-0 right-0 z-40 bg-slate-900/80 backdrop-blur-xl border-b border-slate-700/50">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 sm:gap-3">
@@ -369,7 +373,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
                   <MoreVertical className="w-4 h-4" />
                 </button>
                 {menuOpen && (
-                  <div className="absolute right-0 top-full mt-2 w-44 py-1 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50">
+                  <div data-blocks-keys className="absolute right-0 top-full mt-2 w-44 py-1 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50">
                     <button
                       onClick={() => { setMenuOpen(false); navigate(ROUTES.FILES); }}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm hover:bg-slate-700/60 ${location.pathname === ROUTES.FILES ? 'text-white' : 'text-slate-300'}`}

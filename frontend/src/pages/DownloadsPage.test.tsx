@@ -25,7 +25,7 @@ const makeContext = (over: Partial<LayoutContext> = {}): LayoutContext => ({
   authors: [], selectedAuthor: '', setSelectedAuthor: vi.fn(),
   filter: 'all', setFilter: vi.fn(),
   loadMore: vi.fn(), onRetry: vi.fn(), onStop: vi.fn(), onPause: vi.fn(), onResume: vi.fn(), onDelete: vi.fn(),
-  showSecured: false, refreshDownloads: vi.fn(), vpsReady: false, downloadsScroll: { current: 0 },
+  showSecured: false, refreshDownloads: vi.fn(), vpsReady: false, downloadsScroll: { current: 0 }, downloadsRow: { current: null },
   ...over,
 });
 
