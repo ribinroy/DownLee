@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type UIEvent } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   FolderOpen, Loader2, X, Download, Copy, Scissors, ClipboardPaste,
@@ -228,6 +228,23 @@ export function ExplorerPage() {
     return () => cancelAnimationFrame(frame);
   }, [barShown]);
 
+  // Each folder's scroll position, so going back (browser back, Up, a
+  // breadcrumb) lands where you left it. Applied once the folder's own listing
+  // is in: until then the previous folder's rows are still showing. Opening a
+  // folder from the list forgets its entry, so that always starts at the top.
+  const scrollMemory = useRef(new Map<string, number>());
+  const listedPath = listing.data?.path;
+  const rememberScroll = (e: UIEvent<HTMLDivElement>) => {
+    const el = e.target as HTMLElement;
+    // A filtered list or search results are not the folder's own layout
+    if (!listedPath || searchQuery || filter || !el.hasAttribute('data-scroller')) return;
+    scrollMemory.current.set(listedPath, el.scrollTop);
+  };
+  useLayoutEffect(() => {
+    const scroller = listBoxRef.current?.querySelector<HTMLElement>('[data-scroller]');
+    if (listedPath && scroller) scroller.scrollTop = scrollMemory.current.get(listedPath) ?? 0;
+  }, [listedPath]);
+
   const previewable = useMemo(
     () => visible.filter(e => !e.is_dir), [visible]);
   const writable = !!listing.data?.writable && !searchQuery;
@@ -278,7 +295,10 @@ export function ExplorerPage() {
   };
 
   const open = useCallback((entry: FileEntry) => {
-    if (entry.is_dir) return navigate(entry.path);
+    if (entry.is_dir) {
+      scrollMemory.current.delete(entry.path);
+      return navigate(entry.path);
+    }
     // Previewing a remote image/video would stream it off the VPS; only text
     // is cheap enough to fetch on a click.
     if (entry.remote && entry.kind !== 'text') {
@@ -673,6 +693,7 @@ export function ExplorerPage() {
 
           <div
             ref={listBoxRef}
+            onScrollCapture={rememberScroll}
             className="relative flex-1 min-h-0 group/list"
             data-bar={barShown ? '' : undefined}
             style={{ '--bar-h': `${barHeight}px` } as CSSProperties}

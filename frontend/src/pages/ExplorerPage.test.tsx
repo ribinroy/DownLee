@@ -1012,3 +1012,51 @@ describe('ExplorerPage - view, sort, filter and search', () => {
     expect(JSON.parse(localStorage.getItem('explorer_prefs')!)).toMatchObject({ showHidden: true, autoRefresh: true });
   });
 });
+
+// --- scroll position --------------------------------------------------------
+
+describe('ExplorerPage - scroll position', () => {
+  const SUB = `${X}/Docs`;
+  const scroller = () => document.querySelector('[data-scroller]') as HTMLElement;
+  const scrollTo = (top: number) => { scroller().scrollTop = top; fireEvent.scroll(scroller()); };
+  const openSub = async () => {
+    fireEvent.click(row(SUB));
+    await waitFor(() => expect(rowNames()).toEqual(['deep.txt']));
+  };
+  const goUp = async () => {
+    key('Backspace');
+    await waitFor(() => expect(rowNames()).toContain('clip.mp4'));
+  };
+  beforeEach(() => {
+    vi.mocked(files.listFiles).mockImplementation(async path =>
+      path === SUB ? listing(SUB, [entry(SUB, 'deep.txt')]) : LISTINGS[path ?? '']);
+  });
+
+  it('a folder opens at the top, and going back restores where the previous one was', async () => {
+    await renderPage();
+    scrollTo(420);
+    await openSub();
+    expect(scroller().scrollTop).toBe(0);
+    await goUp();
+    expect(scroller().scrollTop).toBe(420);
+  });
+
+  it('opening a folder again from the list starts at the top, not where it was left', async () => {
+    await renderPage();
+    await openSub();
+    scrollTo(90);
+    await goUp();
+    await openSub();
+    expect(scroller().scrollTop).toBe(0);
+  });
+
+  it('scrolling a filtered list does not replace the remembered position', async () => {
+    await renderPage();
+    scrollTo(420);
+    fireEvent.change(screen.getByPlaceholderText(/filter/i), { target: { value: 'doc' } });
+    scrollTo(5);
+    await openSub();
+    await goUp();
+    expect(scroller().scrollTop).toBe(420);
+  });
+});

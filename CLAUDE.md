@@ -334,7 +334,7 @@ endpoint at that URL", faults → `rTorrent: <faultString>`).
 - Control commands for many hashes go in one `system.multicall`; a failed entry
   doesn't stop the rest, and the first fault is raised after they ran.
 - Frontend: every client picker, card and tab loops over `TORRENT_CLIENTS`
-  (VPS page tabs at `/vps/<client>`, Settings cards, the Telegram fallback and
+  (VPS page tabs at `/vps/<client>` (a strip that scrolls sideways on a phone and keeps the active tab in view), Settings cards, the Telegram fallback and
   per-channel pickers, the add dialog), so a fourth client is one entry there
   plus a backend module.
 
@@ -964,6 +964,11 @@ a pulled USB drive disappears from the sidebar.
   the padding transitions with it, and a list scrolled to the bottom is held there
   while the padding grows so the last rows ride up above the bar. The current directory lives in the URL
   (`/files?path=...`), so browser back/forward is the explorer's history.
+  **Going back keeps the scroll**: `ExplorerPage` remembers each folder's `scrollTop`
+  by path (in memory, for as long as the page is open; not while filtered or searching)
+  and restores it in a layout effect once that folder's listing is in - browser
+  back/forward, Up, Backspace and breadcrumbs alike. Opening a folder from the list
+  forgets its entry, so that always starts at the top.
   **A plain click always opens; ctrl/⌘-click selects** (shift-click for a range),
   even with something already selected - a selection left by a right-click, a
   rename or a `?select=` link used to put the list in "selection mode", so the
