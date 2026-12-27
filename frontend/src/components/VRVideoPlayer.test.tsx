@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { VRVideoPlayer, VOLUME_SWIPE } from './VRVideoPlayer';
+import type { GyroControl } from './player/PlayerControls';
+import { rotate } from '../utils/gyro';
+import { notify } from '../lib/notify';
+
+vi.mock('../lib/notify', () => ({ notify: vi.fn() }));
 
 // jsdom has no WebGL. three.js is replaced by stubs that only record what the
 // player does to them - which geometry it builds, on which layer, what it
@@ -32,6 +37,7 @@ vi.mock('three', () => {
   }
   class Scene extends Object3D { constructor() { super(); made.scenes.push(this); } }
   class PerspectiveCamera extends Object3D {
+    quaternion = { x: 0, y: 0, z: 0, w: 1, set(x: number, y: number, z: number, w: number) { Object.assign(this, { x, y, z, w }); } };
     updateProjectionMatrix = vi.fn();
     fov: number; aspect: number; near: number; far: number;
     constructor(fov: number, aspect: number, near: number, far: number) {
@@ -599,5 +605,107 @@ describe('VRVideoPlayer - the headset', () => {
     unmount();
     await act(async () => { resolve(true); await Promise.resolve(); });
     expect(now()).toBeNull();
+  });
+});
+
+describe('VRVideoPlayer - looking around by moving the device', () => {
+  type Reading = [alpha: number | null, beta: number | null, gamma: number | null];
+  const sensor = (over: object = {}) => {
+    vi.stubGlobal('DeviceOrientationEvent', over);
+    vi.stubGlobal('isSecureContext', true);
+  };
+  const move = (...[alpha, beta, gamma]: Reading) => act(() => {
+    window.dispatchEvent(Object.assign(new Event('deviceorientation'), { alpha, beta, gamma }));
+  });
+  type Cam = Obj & { quaternion: { x: number; y: number; z: number; w: number } };
+  // Where the camera looks, degrees: left is positive, up is positive
+  const look = () => {
+    act(() => { renderer().loop!(); });
+    const { x, y, z, w } = (camera() as unknown as Cam).quaternion;
+    const [fx, fy, fz] = rotate([x, y, z, w], [0, 0, -1]);
+    return { yaw: Math.atan2(-fx, -fz) * 180 / Math.PI, pitch: Math.asin(fy) * 180 / Math.PI };
+  };
+  const latest = (fn: ReturnType<typeof vi.fn>) => fn.mock.lastCall![0] as GyroControl | null;
+  const turnOn = async (fn: ReturnType<typeof vi.fn>) => { await act(async () => { latest(fn)!.toggle(); }); };
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('is offered once a real reading arrives, and never for a flat video', () => {
+    sensor();
+    const onGyro = vi.fn();
+    const { rerender, props } = renderPlayer({ onGyro });
+    move(null, null, null);
+    expect(latest(onGyro)).toBeNull();
+    move(10, 90, 0);
+    expect(latest(onGyro)).toMatchObject({ active: false });
+    rerender(<VRVideoPlayer {...props} projection="flat" />);
+    expect(latest(onGyro)).toBeNull();
+  });
+
+  it('starts from the view there is, follows the phone, adds a drag, and hands back to the drag controls', async () => {
+    sensor();
+    const onGyro = vi.fn();
+    renderPlayer({ onGyro });
+    move(200, 70, 0);
+    await turnOn(onGyro);
+    expect(latest(onGyro)!.active).toBe(true);
+    expect(controls().enabled).toBe(false);
+    move(200, 90, 0);
+    expect(look().yaw).toBeCloseTo(0);
+    expect(look().pitch).toBeCloseTo(0);
+    move(230, 90, 0);
+    expect(look().yaw).toBeCloseTo(30);
+    move(200, 110, 0);
+    expect(look().pitch).toBeCloseTo(20);
+    move(200, 90, 0);
+
+    const el = sizedPicture();
+    fireEvent.pointerDown(el, { pointerId: 1, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(el, { pointerId: 1, clientX: 150, clientY: 100 });
+    fireEvent.pointerUp(el, { pointerId: 1, clientX: 150, clientY: 100 });
+    expect(look().yaw).toBeCloseTo(27);        // 50 of 200 px x 0.3 x 360°
+
+    await turnOn(onGyro);
+    expect(latest(onGyro)!.active).toBe(false);
+    expect(controls().enabled).toBe(true);
+    // The camera stands opposite to where it looks, which is what OrbitControls reads
+    const { x, z } = camera().position;
+    expect(Math.atan2(x, z) * 180 / Math.PI).toBeCloseTo(27);
+    expect(Math.hypot(x, z)).toBeCloseTo(0.1);
+  });
+
+  it('keeps the drag controls off across VR projections, and leaves a flat video alone', async () => {
+    sensor();
+    const onGyro = vi.fn();
+    const { rerender, props } = renderPlayer({ onGyro });
+    move(0, 90, 0);
+    await turnOn(onGyro);
+    move(0, 90, 0);
+    rerender(<VRVideoPlayer {...props} projection="360-mono" />);
+    expect(controls().enabled).toBe(false);
+    rerender(<VRVideoPlayer {...props} projection="flat" />);
+    expect(controls().enabled).toBe(false);
+    const before = look();
+    move(90, 90, 0);
+    expect(look()).toEqual(before);
+    // The straight-ahead reset came after the hand-back
+    expect(controls().reset).toHaveBeenCalledTimes(1);
+    rerender(<VRVideoPlayer {...props} projection="360-mono" />);
+    expect(controls().enabled).toBe(false);
+    expect(latest(onGyro)!.active).toBe(true);
+  });
+
+  it('asks on iOS, and says so when refused', async () => {
+    const requestPermission = vi.fn().mockResolvedValue('denied');
+    sensor({ requestPermission });
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 5 });
+    const onGyro = vi.fn();
+    renderPlayer({ onGyro });
+    await turnOn(onGyro);
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'error', title: 'No access to motion' }));
+    expect(latest(onGyro)!.active).toBe(false);
+    requestPermission.mockResolvedValue('granted');
+    await turnOn(onGyro);
+    expect(latest(onGyro)!.active).toBe(true);
+    delete (navigator as { maxTouchPoints?: number }).maxTouchPoints;
   });
 });

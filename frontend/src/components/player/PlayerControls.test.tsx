@@ -29,7 +29,7 @@ function renderControls(over: Partial<PlayerControlsProps> = {}) {
     video, visible: true, onWake: vi.fn(), onHold: vi.fn(), title: 'Movie.mkv', onClose: vi.fn(),
     menu: null, onMenu: vi.fn(), tracks, trackId: '', onTrack: vi.fn(),
     projection: 'flat', detected: 'flat', onProjection: vi.fn(), onInfo: vi.fn(),
-    xr: { active: false, toggle: vi.fn() }, fullscreen: false, onToggleFullscreen: vi.fn(),
+    xr: { active: false, toggle: vi.fn() }, gyro: null, fullscreen: false, onToggleFullscreen: vi.fn(),
     previews: { frames: [], interval: 0 }, ...over,
   };
   const view = render(<Harness {...props} />);
@@ -275,6 +275,21 @@ describe('PlayerControls - choices as an icon and a badge', () => {
 });
 
 describe('PlayerControls - fullscreen and headset', () => {
+  it('offers looking around by motion at the top, only where there is a sensor', () => {
+    const { update } = renderControls();
+    const name = 'Look around by moving the device';
+    expect(screen.queryByRole('button', { name })).toBeNull();
+    const toggle = vi.fn();
+    update({ gyro: { active: false, toggle } });
+    // Not in the bottom row, which is full on a phone
+    const button = within(screen.getByTestId('top-bar')).getByRole('button', { name });
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(button);
+    expect(toggle).toHaveBeenCalledTimes(1);
+    update({ gyro: { active: true, toggle } });
+    expect(screen.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('mirror the player and call it', () => {
     const { props, update } = renderControls();
     fireEvent.click(screen.getByTitle('Fullscreen (F)'));

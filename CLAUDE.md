@@ -1527,6 +1527,17 @@ reloads or rewinds. The browser's native controls are never shown.
 - **WebXR**: `renderer.xr.enabled`, `setAnimationLoop` (not rAF), a headset
   button shown only when `navigator.xr.isSessionSupported('immersive-vr')`
   resolves true. Drag (OrbitControls) outside a session, head tracking inside.
+- **Looking around by moving the phone** (`utils/gyro.ts`, pure quaternion maths;
+  wired in `VRVideoPlayer`, reported through `onGyro` like `onXr`): a toggle in
+  the **top** bar (the phone's bottom row is full), off on every open, VR
+  projections only. The view is `base` x the device's rotation. `base` is taken
+  at the first reading so the picture stays where it is, however the phone is
+  held (lying down too); a drag changes `base`. OrbitControls is disabled
+  meanwhile, and on switching off gets the view back through the camera's
+  position, which levels the horizon - so off and on again re-centres. Browsers
+  give the sensor **only over HTTPS** (or localhost): over plain HTTP there is no
+  button. Android/desktop show it once a real reading arrives; iOS can't be
+  probed, so there it shows on any touch device and the tap asks permission.
 - **Details (i)**: a button in the bar (shown when the player has a `subtitles`
   source - a download id or an explorer path, the same thing the details are
   probed from) opens `VideoInfoPanel`: the summary line ("4K · HEVC 10-bit
@@ -1607,7 +1618,9 @@ doesn't have. `backend/vr.py` builds that JSON from the finished downloads;
   (`access: -1` / `authorized: '-1'`) so the headset shows a message, not a
   spinner. `GET/POST /api/settings/vr` (`{action: regenerate|disable}` or
   `{include_secured}`); secured sources are out unless the key was made to
-  include them.
+  include them. Each URL has a QR button (`QrDialog` in `VrSettings.tsx`),
+  drawn in the page by `qrcode.react` - the URL is a credential, so never by an
+  online service.
 - **Two formats, one library.** Field names are from DeoVR's app doc and
   XBVR's HereSphere implementation (the de-facto reference; the spec isn't
   published), and the tests pin them. HereSphere: `{access, library:[{name,
