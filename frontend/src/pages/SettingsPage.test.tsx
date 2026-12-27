@@ -251,7 +251,7 @@ describe('SettingsPage - jobs', () => {
       explorer_pruned: 0, explorer_kept: 0, explorer_freed: 0, ...over,
     } as api.SyncThumbnailsResult);
     vi.mocked(api.syncThumbnails)
-      .mockResolvedValueOnce(result({ generated: 3, skipped: 10, orphan_deleted: 1, db_count_fixed: 2, meta_extracted: 4, failed: 1, no_duration: 1, not_video: 2, explorer_pruned: 5, explorer_freed: 2 * 1024 ** 2 }))
+      .mockResolvedValueOnce(result({ generated: 3, skipped: 10, orphan_deleted: 1, db_count_fixed: 2, meta_extracted: 4, failed: 1, no_duration: 1, not_video: 2, explorer_pruned: 5, explorer_freed: 2 * 1024 ** 2, seek_previews_deleted: 24, seek_previews_freed: 3 * 1024 ** 2 }))
       .mockResolvedValueOnce(result({ skipped: 10 }))
       .mockRejectedValueOnce(new Error('x'));
     const capture = captureToasts();
@@ -270,6 +270,7 @@ describe('SettingsPage - jobs', () => {
     expect(screen.getByText('No duration: 1')).toBeInTheDocument();
     expect(screen.getByText('Not video: 2')).toBeInTheDocument();
     expect(screen.getByText('Explorer thumbs pruned: 5 (2.00 MB)')).toBeInTheDocument();
+    expect(screen.getByText('Seek previews cleared: 24 (3.00 MB)')).toBeInTheDocument();
     fireEvent.click(run);
     expect(await screen.findByText('Everything is already in sync.')).toBeInTheDocument();
     fireEvent.click(run);

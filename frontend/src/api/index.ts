@@ -1483,6 +1483,9 @@ export interface SyncThumbnailsResult {
   explorer_freed: number;
   /** Old path-keyed previews renamed to their content key (kept, not rebuilt). */
   explorer_migrated?: number;
+  /** The player's seek-bar previews: all deleted, made again on the next open. */
+  seek_previews_deleted?: number;
+  seek_previews_freed?: number;
 }
 
 export interface CheckFilesResult {

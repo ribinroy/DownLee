@@ -34,7 +34,8 @@ ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
 
 def run_sync_thumbnails():
     """Generate missing download thumbnails, clear orphans, fix DB counts, and
-    prune the file explorer's thumbnail cache."""
+    prune the file explorer's thumbnail cache, and empty the player's seek
+    previews (made again the next time a video is opened)."""
     import asyncio as _asyncio
     from backend.config import SCREENSHOTS_DIR
     from backend.file_meta import (
@@ -42,6 +43,7 @@ def run_sync_thumbnails():
         probe_video, extract_meta,
     )
     from backend.files import prune_thumb_cache
+    from backend import seek_previews
 
     db = get_db()
     downloads = db.get_all_downloads()
@@ -61,6 +63,9 @@ def run_sync_thumbnails():
         'explorer_kept': 0,
         'explorer_freed': 0,
         'explorer_migrated': 0,
+        # The player's seek-bar previews, all deleted (filled in at the end)
+        'seek_previews_deleted': 0,
+        'seek_previews_freed': 0,
     }
 
     loop = _asyncio.new_event_loop()
@@ -133,6 +138,10 @@ def run_sync_thumbnails():
     stats['explorer_kept'] = explorer['kept']
     stats['explorer_freed'] = explorer['freed']
     stats['explorer_migrated'] = explorer.get('migrated', 0)
+
+    seek = seek_previews.clear()
+    stats['seek_previews_deleted'] = seek['deleted']
+    stats['seek_previews_freed'] = seek['freed']
     return stats
 
 
@@ -227,7 +236,8 @@ def _summarize_sync(stats):
     parts = []
     for key, label in (('generated', 'generated'), ('orphan_deleted', 'orphans removed'),
                        ('db_count_fixed', 'counts fixed'), ('explorer_pruned', 'explorer thumbs pruned'),
-                       ('explorer_migrated', 'explorer thumbs renamed to content keys')):
+                       ('explorer_migrated', 'explorer thumbs renamed to content keys'),
+                       ('seek_previews_deleted', 'seek previews cleared')):
         if stats.get(key):
             parts.append(f"{stats[key]} {label}")
     return ', '.join(parts) or 'nothing to do'

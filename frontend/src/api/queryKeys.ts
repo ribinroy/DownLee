@@ -14,6 +14,7 @@ export const qk = {
   renameInfo: (downloadId: number) => ['rename-info', downloadId] as const,
   subtitles: (sourceKey: string) => ['subtitles', sourceKey] as const,
   mediaInfo: (sourceKey: string) => ['media-info', sourceKey] as const,
+  seekPreviews: (sourceKey: string) => ['seek-previews', sourceKey] as const,
   internetSpeed: () => ['speedtest', 'internet'] as const,
   speedResults: (kind: string) => ['speedtest', 'results', kind] as const,
   duplicateStatus: (includeHidden: boolean) => ['duplicates', 'status', includeHidden] as const,

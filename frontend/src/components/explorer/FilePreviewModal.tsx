@@ -1,33 +1,76 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X, ChevronLeft, ChevronRight, Download, Loader2, FileQuestion } from 'lucide-react';
 import { getFileStreamUrl, getFileDownloadUrl, type FileEntry } from '../../api/files';
 import { ensureMediaToken } from '../../api';
 import { useFileText } from '../../hooks/useFiles';
 import { formatBytes } from '../../utils/format';
-import { VideoPlayer } from '../VideoPlayer';
+import { PLAYER_BUTTON } from '../../utils/player';
+import { VideoPlayerModal } from '../VideoPlayerModal';
 
-/** Preview for one file, with arrow-key paging through the folder's siblings
- *  (except in a video, where the arrows seek). */
-export function FilePreviewModal({
-  entry, siblings, onClose, onNavigate,
-}: {
+interface PreviewProps {
   entry: FileEntry;
   siblings: FileEntry[];
   onClose: () => void;
   onNavigate: (entry: FileEntry) => void;
-}) {
+}
+
+function neighbours(entry: FileEntry, siblings: FileEntry[]) {
   const index = siblings.findIndex(e => e.path === entry.path);
   const prev = index > 0 ? siblings[index - 1] : null;
   const next = index >= 0 && index < siblings.length - 1 ? siblings[index + 1] : null;
-  const isVideo = entry.kind === 'video';
+  return { prev, next };
+}
+
+/**
+ * A media element can't tell us *why* it failed, and the likeliest reason is a
+ * missing/expired media token - so mint a fresh one and rebuild the URL once.
+ * `key` goes on the element so it reloads; one retry per file.
+ */
+function useStreamUrl(entry: FileEntry) {
+  const [retried, setRetried] = useState<string | null>(null);
+  const attempt = retried === entry.path ? 1 : 0;
+  const url = getFileStreamUrl(entry.path);
+  const onError = () => {
+    if (attempt > 0) return;
+    void ensureMediaToken(true).then(() => setRetried(entry.path));
+  };
+  return { url, key: `${url}#${attempt}`, onError };
+}
+
+/** Preview for one file. A video takes the whole page in the shared player;
+ *  anything else opens in a box, with arrow-key paging. */
+export function FilePreviewModal(props: PreviewProps) {
+  return props.entry.kind === 'video' ? <VideoPreview {...props} /> : <BoxPreview {...props} />;
+}
+
+/** In a video the arrow keys seek - paging as well would throw away the
+ *  playback - so the folder is paged with the player's chevrons only. */
+function VideoPreview({ entry, siblings, onClose, onNavigate }: PreviewProps) {
+  const { prev, next } = neighbours(entry, siblings);
+  const { url, key, onError } = useStreamUrl(entry);
+  const subtitles = useMemo(() => ({ path: entry.path }), [entry.path]);
+  return (
+    <VideoPlayerModal
+      isOpen onClose={onClose} videoUrl={url} title={entry.name} detail={`${formatBytes(entry.size)} · ${entry.path}`}
+      playerKey={key} subtitles={subtitles} onError={onError}
+      prev={prev && { title: prev.name, onClick: () => onNavigate(prev) }}
+      next={next && { title: next.name, onClick: () => onNavigate(next) }}
+      extraControls={
+        <a href={getFileDownloadUrl(entry.path)} className={PLAYER_BUTTON} title="Download to this device" aria-label="Download to this device">
+          <Download className="w-5 h-5" />
+        </a>
+      }
+    />
+  );
+}
+
+function BoxPreview({ entry, siblings, onClose, onNavigate }: PreviewProps) {
+  const { prev, next } = neighbours(entry, siblings);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
-      // In a video the arrows belong to the player (seek -5 s / +5 s); paging
-      // as well would throw away the playback. The on-screen buttons still page.
-      if (isVideo) return;
       if (e.key === 'ArrowLeft' && prev) onNavigate(prev);
       if (e.key === 'ArrowRight' && next) onNavigate(next);
     };
@@ -37,7 +80,7 @@ export function FilePreviewModal({
       document.removeEventListener('keydown', onKey);
       document.body.style.overflow = '';
     };
-  }, [onClose, onNavigate, prev, next, isVideo]);
+  }, [onClose, onNavigate, prev, next]);
 
   return createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center">
@@ -66,10 +109,7 @@ export function FilePreviewModal({
           </div>
         </div>
 
-        {/* A video brings its own box (toolbar + player); everything else sits in this one. */}
-        <div className={entry.kind === 'video'
-          ? 'relative'
-          : 'relative bg-black rounded-xl overflow-hidden shadow-2xl min-h-[240px] flex items-center justify-center'}>
+        <div className="relative bg-black rounded-xl overflow-hidden shadow-2xl min-h-[240px] flex items-center justify-center">
           <PreviewBody entry={entry} />
 
           {prev && (
@@ -98,23 +138,8 @@ export function FilePreviewModal({
 }
 
 function PreviewBody({ entry }: { entry: FileEntry }) {
-  // A media element can't tell us *why* it failed, and the likeliest reason
-  // is a missing/expired media token - so mint a fresh one and rebuild the
-  // URL once. `attempt` keys the element so it reloads; one retry per file.
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => { setAttempt(0); }, [entry.path]);
-  const url = getFileStreamUrl(entry.path);
-  const onError = () => {
-    if (attempt > 0) return;
-    void ensureMediaToken(true).then(() => setAttempt(1));
-  };
-  const key = `${url}#${attempt}`;
+  const { url, key, onError } = useStreamUrl(entry);
 
-  if (entry.kind === 'video') {
-    return (
-      <VideoPlayer key={key} src={url} name={entry.name} subtitles={{ path: entry.path }} onError={onError} className="w-full" />
-    );
-  }
   if (entry.kind === 'image') {
     return <img key={key} src={url} onError={onError} alt={entry.name} className="max-h-[78vh] w-auto object-contain" />;
   }

@@ -102,6 +102,7 @@ Main Thread
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
 |  |- vr.py                         # HereSphere/DeoVR library feed: key, projection guess, the two JSON shapes
 |  |- subtitles.py                  # Subtitle tracks (sidecar + embedded) served as WebVTT
+|  |- seek_previews.py              # The player's seek-bar pictures: made while a video is open, one ffmpeg at a time
 |  |- media_info.py                 # Full ffprobe details of one file, for the player's info (i) panel
 |  |- browser_downloader.py         # Playwright fallback for yt-dlp
 |  '- metrics/__init__.py           # Prometheus counters
@@ -150,10 +151,12 @@ Main Thread
 |        |- RenameDownloadModal.tsx  # Rename a finished download (stem only; what goes along; why not)
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
 |        |- ThemePlayButton.tsx     # ▶ a saved theme.mp3 (one page-wide Audio)
-|        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
-|        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
+|        |- VideoPlayerModal.tsx    # VideoPlayer over the whole page (dialog, focus, Escape)
+|        |- VideoPlayer.tsx         # The player: one <video>, projection, subtitles, keys, when the controls show
+|        |- player/                 # What is drawn over the picture: PlayerControls (all buttons),
+|        |                          #   SeekBar (drag, preview bubble), PlayerMenu (sheet / popover)
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
-|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, WebXR, subtitle plane
+|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, gestures, WebXR, subtitle plane
 |        |- Toast.tsx               # Toast notifications
 |        |- Tooltip.tsx             # Tooltip component
 |        '- ConfirmDialog.tsx       # Confirmation dialog
@@ -470,13 +473,14 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `GET /api/video/stream/<id>` - Range-request video streaming
 - `GET /api/video/subtitles/<id>` - Subtitle tracks of a finished download (see **Video player** below); `GET /api/video/subtitle/<id>?track=` serves one as WebVTT (`@media_token_required` - it is a `<track src>`). The explorer twins are `POST /api/files/subtitles` `{path}` and `GET /api/files/subtitle?path=&track=`
 - `GET /api/video/info/<id>` - Full technical details of a finished download's file for the player's info panel (`backend/media_info.py`, ffprobe run live): `{file: {name, path, size, modified}, container: {format, format_long, duration, bitrate, tags}, streams: [{index, type, codec, profile, language, title, default, forced, bitrate, + video: width/height/aspect/fps/pix_fmt/bit_depth/color_*/hdr/attached_pic, + audio: channels/channel_layout/sample_rate}], chapters: [{start, end, title}]}`. `hdr` is 'HDR10 (PQ)' / 'HLG' / 'Dolby Vision'; MKV's per-stream bitrate comes from its `BPS` tag. 404 missing, 422 not media, 504 probe timeout. The explorer twin is `POST /api/files/info` `{path}` (local only; a `vps:` path is a 400)
+- `POST /api/video/seek-previews/<id>` `{at?}` -> `{state: working|waiting|done|none, version, duration, interval, frames: [{n, at}]}` and `GET /api/video/seek-preview/<id>?n=` (`@media_token_required`, a JPEG; 404 until made) - the seek bar's pictures; see *Seek previews*. Explorer twins: `POST /api/files/seek-previews` `{path, at?}` (local only, a `vps:` path is a 400) and `GET /api/files/seek-preview?path=&n=`
 - `GET /api/video/thumbs/<id>` - Thumbnail list
 - `GET /api/video/thumb/<id>/<filename>` - Single thumbnail
 
 ### Settings
 - `GET/POST /api/settings/cookies` - yt-dlp cookies
 - `GET/PUT /api/settings/disk-guard` - low-disk protection: `{enabled, min_free, disks: {mount: bytes|null}}` in, `{enabled, min_free, default_min_free, disks: [{path, readable, total, free, sources, override, min_free, resume_at, low, running, to_come, holding, queue_bytes, queue_unsized}]}` out (`?include_hidden=1` adds secured destinations)
-- `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, and prune the file explorer's thumbnail cache
+- `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, prune the file explorer's thumbnail cache, and delete every seek preview (`seek_previews_deleted`/`seek_previews_freed`)
 - `POST /api/jobs/theme-sync` - Movie folders: drop theme.mp3 of deleted movies (and empty folders), queue missing themes (job `theme_sync`, daily by default; see *Movie folders & theme songs*)
 - `POST /api/jobs/check-files` - Look on disk for every finished download's file/folder (`local_copy_exists`) and set `file_deleted` to match, both ways -> `{checked, present, missing, marked_missing, restored}` (job `check_files`, schedulable)
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
@@ -1172,31 +1176,66 @@ a pulled USB drive disappears from the sidebar.
 ## Video player (flat + VR + subtitles)
 
 `components/VideoPlayer.tsx` is the one player everything uses - the downloads
-list (`VideoPlayerModal`), the transfer-files modal and the explorer preview.
+list (`VideoPlayerModal`), the transfer-files modal and the explorer preview
+(`FilePreviewModal` hands a video to `VideoPlayerModal`).
 **One hidden `<video>` element carries the stream, the subtitle `<track>`s and
 the position; the three.js renderer (`VRVideoPlayer`) draws it for every
 projection, flat included**, as a `VideoTexture` - so every file opens in the
 same player with the same overlay controls, and a projection switch never
 reloads or rewinds. The browser's native controls are never shown.
 
+- **Full bleed.** `VideoPlayerModal` is `fixed`, `100dvh`, black, no card: the
+  picture reaches every edge and everything else is over it, inside the
+  safe-area insets. It is a dialog - focus moves in on open, Tab stays in
+  (`trapTab`), and focus goes back on close. An iPhone has no element
+  fullscreen; there the button is simply absent and the page is already full.
+- **Renderer and controls are separate.** `VRVideoPlayer` draws the picture and
+  owns the gestures on it and the headset session (`onTap`, `onXr`);
+  `components/player/PlayerControls.tsx` is every button, reading the element
+  through `useVideoState`. `timeupdate` therefore re-renders the controls only.
+- **Everything is on screen at 360px; there is no "more" menu.** Same elements
+  at every width, reordered by CSS: on a phone, time + mute + volume above the
+  seek bar and the buttons below it; from `sm` one row. The phone's bottom row at
+  its fullest is 4 x 44 + 3 x 48 = 320px of the 336 available - **a new button
+  there needs a new place**. Info, speed, subtitles and view are icon buttons;
+  the last three carry the current choice as a **badge** under the icon
+  (`projectionBadge()`: "Flat", "180 SBS", "Fisheye"; `subtitleBadge()`: "Off",
+  "EN"; "1.5×") in a fixed 48px button, so a longer choice never moves the
+  others. The full name is the `aria-label`/tooltip; "auto" (the detected
+  projection) is marked in the menu only. Each opens `PlayerMenu`: a bottom
+  sheet below `sm`, a popover over its button above. iOS ignores `volume`
+  writes, so `canSetVolume()` drops the slider there; mute stays.
+- **When the controls show** (`useIdleControls`): always while paused, a menu or
+  the details are open, the bar is dragged, or a mouse rests on them; otherwise
+  3 s after the last mouse move, key or focus. "Rests" means it moved there:
+  `pointerenter`/`leave` also fire when the bar appears or hides under a still
+  mouse, and acting on those kept the controls up forever. Hidden controls let taps
+  through but stay focusable, so Tab brings them back; the bars' gradient padding
+  always lets them through. The big centre play button (with
+  ±5 s) is for coarse pointers, and for everyone while paused.
 - **Flat is a fitted plane, not a sphere.** `fitFlatPlane()` (`utils/vr.ts`)
   sizes a unit plane `FLAT_DISTANCE` in front of the camera to the video's
   aspect ratio within the view (`object-fit: contain` in world units),
   refitted on resize and on `loadedmetadata`. OrbitControls are reset to the
   straight-ahead pose and disabled while flat - a sphere may have left the
   camera turned, and dragging a flat picture around makes no sense.
-- **The overlay carries what the native controls used to**: play/pause, seek,
-  mute + volume (hover/focus reveals the slider on small screens), a playback
-  speed select (`PLAYBACK_RATES`), the headset button and fullscreen. Keys:
-  space/K play, ←/→ ±5s, M mute, F fullscreen. **In a video the arrows are
-  the player's**: the explorer preview (`FilePreviewModal`) pages to the
-  previous/next file on ←/→ only for non-video files - otherwise one key
-  press would both seek and throw the playback away; its on-screen chevrons
-  still page. The chosen subtitle track is
-  always `hidden` (firing `cuechange`, never painted) and drawn on the
-  renderer's subtitle plane.
+- **Keys** (`VideoPlayer`): space/K play, ←/→ ±5s, M mute, F fullscreen; left
+  alone in form fields, with Ctrl/Cmd/Alt, and Space on a focused button (a mouse
+  click never leaves the focus on one). The seek bar is a `role="slider"` with
+  Home/End/PageUp/PageDown/↑/↓. **In a video the arrows are the player's**: the
+  explorer pages to the previous/next file on ←/→ only for non-video files; a
+  video has chevrons at the sides. **Escape** closes, in order: the open menu or
+  details panel, fullscreen, the player.
+- **Seek bar** (`SeekBar.tsx`): a 44px strip; a drag seeks once, on release, and
+  hover or drag shows a bubble with the time and the nearest picture, clamped to
+  the bar. A picture further than one interval away is not shown - the right one
+  isn't made yet. Stereo files show the left eye by cropping in CSS.
 - **Gestures on the picture** (`utils/playerGestures.ts` holds the decisions,
   pure and tested; the renderer only wires pointer events to them):
+  - *Single tap* (touch/pen) shows or hides the controls, once `DOUBLE_TAP_MS`
+    (280) has passed without a second tap - so a double tap never flickers them,
+    and the second tap can't land on a button the first one revealed. A mouse
+    click does nothing; moving it shows them.
   - *Double tap* - left third seeks back 5 s, right third forward 5 s, the
     middle toggles playback. `TapDetector` reads taps from raw pointer
     down/up (any pointer type), since `dblclick` is unreliable on touch
@@ -1233,7 +1272,7 @@ reloads or rewinds. The browser's native controls are never shown.
   plain FISHEYE → 180°; a fisheye picked by hand on an untagged name is 180°
   (`FISHEYE_FOV`). A manual pick is remembered per
   filename in `localStorage` (`rememberProjection`), cleared by picking the
-  detected one again. The toolbar select marks the guess with "· auto".
+  detected one again. The view menu marks the guess "auto".
 - **The sphere** (`VRVideoPlayer.tsx`): an inverted `SphereGeometry` with
   `phiStart = 3π/2 - phiLength/2` so the middle of the frame is straight ahead
   (-Z, where a headset looks at session start); 180° is half a sphere. Stereo
@@ -1257,15 +1296,12 @@ reloads or rewinds. The browser's native controls are never shown.
   instead: on `requestIdleCallback` after sign-in (`App`) and when any
   `VideoPlayer` mounts. The `Suspense` fallback is still there for a cold
   cache on a slow link.
-- **Fullscreen** is the whole player's (`wrapRef` in `VideoPlayer`), toolbar
-  included, so the subtitle/view pickers stay reachable. The only button is
-  the overlay's, next to the playback controls (`fullscreen`/
-  `onToggleFullscreen` props - the toolbar used to carry a twin). `F`
-  toggles it; hidden where `document.fullscreenEnabled` is false (iOS Safari).
-- **WebXR**: `renderer.xr.enabled`, `setAnimationLoop` (not rAF), a Glasses
+- **Fullscreen** is the whole player's (`wrapRef` in `VideoPlayer`), controls,
+  menus and details included.
+- **WebXR**: `renderer.xr.enabled`, `setAnimationLoop` (not rAF), a headset
   button shown only when `navigator.xr.isSessionSupported('immersive-vr')`
   resolves true. Drag (OrbitControls) outside a session, head tracking inside.
-- **Details (i)**: a toolbar button (shown when the player has a `subtitles`
+- **Details (i)**: a button in the bar (shown when the player has a `subtitles`
   source - a download id or an explorer path, the same thing the details are
   probed from) opens `VideoInfoPanel`: the summary line ("4K · HEVC 10-bit
   HDR10 · 2:04:11 · 23.4 GB"), the file and container, every video/audio/
@@ -1288,8 +1324,40 @@ reloads or rewinds. The browser's native controls are never shown.
   against the video's folder and stem before anything is read. The chosen
   track is `hidden` - still firing `cuechange`, not painted onto the `<video>`,
   which nobody sees - and the cue text is drawn on a canvas plane parented to
-  the camera, so it stays in front of you however you turn, headset included. `backend/subtitles.py`
+  the camera, so it stays in front of you however you turn, headset included.
+  It shrinks to a portrait phone's narrower view, and in a short one (a phone on its
+  side) moves up out of the controls' way while they show. `backend/subtitles.py`
   owns it; `web_app/helpers.subtitle_response()` is shared by both route pairs.
+
+### Seek previews
+
+`backend/seek_previews.py`; `hooks/useSeekPreviews.ts` on the client.
+
+- **Made only while a video is open.** The player starts asking on `loadeddata`
+  (so it never delays the first frame, and a file the browser can't play gets
+  none) and polls every 2 s while the answer is `working`. That poll is also the
+  "still watching" signal: 10 s (`PRESENCE_SECONDS`) without one and the work stops
+  after the frame in hand; what was made is kept. No job, download hook or folder
+  listing ever makes one.
+- **Spacing** is defined there and nowhere else - the API returns `interval` and
+  each frame's `at`, and the client uses those: `SEEK_PREVIEW_INTERVAL` (300 s),
+  tightened for a shorter video to give `SEEK_PREVIEW_MIN_COUNT` (10) pictures, never
+  below `SEEK_PREVIEW_MIN_INTERVAL` (10 s). 50 minutes and up are plain 5-minute
+  steps. Each picture is from the *middle* of its interval.
+- **One daemon thread, one ffmpeg at a time**, the explorer thumbnails' single
+  keyframe / one thread / nice + ionice technique, nearest the playback position
+  first, open videos taking turns. It adds `-copyts`: without it ffmpeg drops the
+  keyframe before the mark (negative timestamp) and decodes on to the next, or
+  yields nothing after the last one.
+- **Cache**: `SCREENSHOTS_DIR/.seek/<content key>-<spacing>/<n>.jpg` + `meta.json`
+  (the duration), keyed like the explorer thumbnails, so two viewers (or a renamed
+  file) share it. The whole frame is stored, both eyes; the client crops.
+  Written to a temp file and renamed. Failures are remembered for 10 minutes (three
+  in a row give up on the file); an unknown duration is `none`; a file written to
+  in the last minute is `waiting`.
+- **Cleanup**: the `sync_thumbnails` job calls `clear()`, which deletes all of them
+  under the module's lock, leaving a frame being written alone. They are made again
+  on the next open.
 
 ## VR headset feed (HereSphere / DeoVR)
 

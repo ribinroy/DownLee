@@ -18,7 +18,10 @@ from backend.web_app.torrent import (
     transmission_rpc, normalize_transmission_url,
 )
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
-from backend.web_app.helpers import candidate_file_paths, range_response, subtitle_response
+from backend.web_app.helpers import (
+    candidate_file_paths, range_response, subtitle_response,
+    seek_previews_response, seek_preview_image_response,
+)
 from backend.jobs import JOBS, read_schedules, save_schedule, next_run, run_job
 from backend import subtitles
 from backend import media_info
@@ -145,6 +148,26 @@ class MediaRoutesMixin:
             if not path:
                 return jsonify({"error": "Video not available"}), 404
             return subtitle_response(path, request.args.get("track"))
+
+        @self.app.route("/api/video/seek-previews/<int:download_id>", methods=["POST"])
+        @token_required
+        def video_seek_previews(download_id):
+            """Body: {at?} - polled by an open player; makes the pictures the
+            seek bar shows, nearest `at` (seconds) first."""
+            path = _finished_file(download_id)
+            if not path:
+                return jsonify({"error": "Video not available"}), 404
+            data = request.get_json(silent=True) or {}
+            return seek_previews_response(path, data.get("at"))
+
+        @self.app.route("/api/video/seek-preview/<int:download_id>", methods=["GET"])
+        @media_token_required
+        def video_seek_preview(download_id):
+            """One of those pictures (?n=)."""
+            path = _finished_file(download_id)
+            if not path:
+                return jsonify({"error": "Video not available"}), 404
+            return seek_preview_image_response(path, request.args.get("n"))
 
         # Thumbnail API
         @self.app.route("/api/thumbs/<int:download_id>", methods=["GET"])
