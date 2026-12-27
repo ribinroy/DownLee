@@ -191,7 +191,8 @@ class VpsDownloader:
             dest_base=dest,
             queue_position=position,
             subfolder=subfolder,
-        ))
+        ), target={'message_id': message_id, 'file': filename, 'downloaded_from': 'vps', 'url': remote_path,
+                   'dest_base': dest, 'subfolder': subfolder, 'total_bytes': size or 0})
         self.emit_new_download(new_download)
         from backend.movie_folders import download_event
         download_event(message_id, 'start')

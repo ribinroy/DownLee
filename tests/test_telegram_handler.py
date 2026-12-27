@@ -831,6 +831,15 @@ def test_a_full_queue_parks_the_download_and_replies_with_its_place(tg, db, sio)
     assert tg.meta_polls == []
 
 
+def test_a_full_disk_parks_the_download_and_the_reply_says_why(tg, db, monkeypatch):
+    from backend import disk_guard
+    monkeypatch.setattr(disk_guard, '_read_space', lambda path: (100 * 1024 ** 3, 1024 ** 3))
+    ev = FakeEvent(tg.client, data=b'abc', name='next.mp4')
+    run(download(tg, ev))
+    assert row(db, ev)['status'] == 'waiting' and ev.id not in tg.download_tasks
+    assert ev.replies[0].text.startswith('⏳ Status: Waiting (#1 in queue)\n💾 Low disk space on ')
+
+
 def test_a_failed_queue_reply_still_leaves_the_download_waiting(tg, db):
     dq.set_limits({'global': 1})
     db.add_download(file='busy.mkv', status='downloading', message_id=1, queue_position=0)

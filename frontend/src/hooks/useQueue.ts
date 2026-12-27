@@ -3,6 +3,7 @@ import {
   fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads,
 } from '../api';
 import { qk } from '../api/queryKeys';
+import { notify } from '../lib/notify';
 import type { Download, QueueSource, QueueState } from '../types';
 
 /** Which slot a download counts against - mirrors backend/resume.source_of(). */
@@ -29,6 +30,12 @@ export function useQueuePlace(messageId: string | null | undefined) {
   if (!messageId || !data) return null;
   const index = data.waiting.findIndex(d => d.message_id === messageId);
   return index < 0 ? null : index + 1;
+}
+
+/** Why a waiting download is held back by its disk, or null. */
+export function useQueueHold(messageId: string | null | undefined) {
+  const { data } = useQueue();
+  return (messageId && data?.waiting.find(d => d.message_id === messageId)?.hold) || null;
 }
 
 export function useSetQueueLimits() {
@@ -76,6 +83,8 @@ export function useStartQueuedNow() {
       qc.setQueryData(qk.queue(), state);
       qc.invalidateQueries({ queryKey: ['downloads'] });
     },
+    // It passes the limits, not the disk guard - say which it was
+    onError: (e) => notify({ type: 'error', title: "Can't start it now", message: e.message, duration: 7000 }),
   });
 }
 

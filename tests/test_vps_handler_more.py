@@ -210,14 +210,15 @@ def test_a_queued_folder_pull_is_measured_in_the_background(db, handler, monkeyp
     measured = threading.Event()
     seen = {}
 
-    def waiting(source, create):
+    def waiting(source, create, target=None):
+        seen['dest'] = target['dest_base']
         return create('waiting', 1), False
     monkeypatch.setattr(download_queue, 'admit', waiting)
     monkeypatch.setattr(handler, '_measure_waiting',
                         lambda mid, path: (seen.update(mid=mid, path=path), measured.set()))
-    new = handler.start_download(REMOTE)
+    new = handler.start_download(REMOTE, dest='/mnt/films')
     assert new['status'] == 'waiting'
-    assert measured.wait(5) and seen == {'mid': new['message_id'], 'path': REMOTE}
+    assert measured.wait(5) and seen == {'dest': '/mnt/films', 'mid': new['message_id'], 'path': REMOTE}
 
 
 def test_measure_waiting_fills_the_size_of_a_waiting_pull_only(db, handler, monkeypatch, socket):

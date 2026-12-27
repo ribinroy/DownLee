@@ -11,7 +11,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import {
   ListOrdered, GripVertical, Zap, X, Minus, Plus, SlidersHorizontal, Loader2, EyeOff,
-  Square, Play, Pause,
+  Square, Play, Pause, HardDrive,
 } from 'lucide-react';
 import {
   useQueue, useSetQueueLimits, useReorderQueue, useStartQueuedNow, queueSourceOf,
@@ -169,6 +169,11 @@ function QueueRow({ download, running, place, firstWaiting, onStop }: {
           </>
         )}
       </div>
+      {!running && download.hold && (
+        <p className="mt-1 ml-9 flex items-start gap-1.5 text-xs text-amber-300">
+          <HardDrive className="w-3.5 h-3.5 shrink-0 mt-px" /> <span className="min-w-0 break-words">{download.hold.message}</span>
+        </p>
+      )}
       {running && (
         <div className="mt-1.5 ml-9 h-1.5 rounded-full bg-slate-700 overflow-hidden">
           <div className="h-full progress-shimmer transition-[width] duration-300" style={{ width: `${percent}%` }} />

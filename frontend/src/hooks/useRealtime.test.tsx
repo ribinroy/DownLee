@@ -5,6 +5,7 @@ import * as socket from '../api/socket';
 import { qk } from '../api/queryKeys';
 import { renderHookWithClient } from '../test/queryWrapper';
 import { makeDownload, makeDownloadPages, makeQueueState, makeStats } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import { useRealtime } from './useRealtime';
 import type { DownloadsResponse, QueueState } from '../types';
 
@@ -142,5 +143,16 @@ describe('useRealtime', () => {
     act(() => handlers.onProgress({ message_id: 'a', progress: 1, downloaded_bytes: 1, total_bytes: 2, speed: 0, pending_time: null }));
     expect(client.getQueriesData({ queryKey: ['downloads'] })).toEqual([]);
     expect(client.getQueryData(qk.queue())).toBeUndefined();
+  });
+});
+
+describe('useRealtime - low-disk protection', () => {
+  it('a disk going on hold is one toast, and refreshes the Storage tab', () => {
+    const { handlers, invalidate } = mount();
+    const toasts = captureToasts();
+    act(() => handlers.onDiskHold!({ disk: '/mnt/a', held: true, low: true, count: 4, free: 1024, min_free: 2048 }));
+    expect(toasts.titles()).toEqual(['Low disk space']);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'disk-guard'] });
+    toasts.stop();
   });
 });

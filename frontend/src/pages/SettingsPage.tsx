@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
@@ -22,12 +22,13 @@ import { SessionsSettings } from '../components/SessionsSettings';
 import { SpeedTestSettings } from '../components/SpeedTestSettings';
 import { VrSettings } from '../components/VrSettings';
 import { FolderSettings } from '../components/FolderSettings';
+import { LowDiskSettings } from '../components/LowDiskSettings';
 import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | typeof VISIBILITY_TAB;
-const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', VISIBILITY_TAB];
+type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', 'storage', VISIBILITY_TAB];
 
 export function SettingsPage() {
   const { refreshDownloads, showSecured } = useLayoutContext();
@@ -203,6 +204,7 @@ export function SettingsPage() {
     { id: 'vr', label: 'VR headset', description: 'HereSphere & DeoVR library feed', icon: Glasses, show: true },
     { id: 'jobs', label: 'Jobs', description: 'Maintenance & tools', icon: Wrench, show: true },
     { id: 'network', label: 'Network', description: 'Speed test to this device', icon: Gauge, show: true },
+    { id: 'storage', label: 'Storage', description: 'Free space kept on each disk', icon: HardDrive, show: true },
     { id: VISIBILITY_TAB, label: 'Visibility', description: 'Tabs hidden until unlocked', icon: EyeOff, show: true },
   ];
   // Locked and the hidden list not in yet: show no tab at all rather than
@@ -399,6 +401,7 @@ export function SettingsPage() {
         {shownTab === 'vps' && <VpsSettings onChange={refreshDownloads} />}
 
         {shownTab === 'network' && <SpeedTestSettings />}
+        {shownTab === 'storage' && <LowDiskSettings />}
 
         {shownTab === 'vr' && <VrSettings />}
 

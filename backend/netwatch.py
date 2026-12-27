@@ -221,6 +221,12 @@ class NetworkWatchdog(threading.Thread):
 
     def _resume(self, download, force, reason) -> bool:
         name = download.get('file') or download.get('message_id')
+        # No room on its disk: it waits in the queue instead of being restarted
+        # into a full disk (backend/disk_guard.py)
+        from backend.download_queue import hold_for_space
+        if hold_for_space(download, force=force):
+            logger.info("not resuming %s: its disk is low on space", name)
+            return True
         logger.info("resuming %s (%s)", name, reason)
         print(f"🔄 Resuming download: {name} ({reason})")
         if resume_download(download, force=force):
