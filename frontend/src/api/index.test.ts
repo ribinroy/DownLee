@@ -5,7 +5,7 @@ import {
   authFetch, setSessionExpiredHandler,
   login, verifyToken, updatePassword, logout, logoutEverywhere, fetchSessions, revokeSession,
   fetchDownloads, fetchAuthors, fetchStats, retryDownload,
-  setTransferFilesStatus, fetchTransferFiles,
+  setTransferFilesStatus, fetchTransferFiles, fetchRenameInfo, renameDownload,
   fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads,
   stopDownload, pauseDownload, resumeDownload, deleteDownload,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule, reorderRenameRules, testRenameRules, applyRenameRules,
@@ -571,6 +571,19 @@ describe('transfer files', () => {
       url: api('/api/downloads/5/files/status'), method: 'POST', body: { paths: ['a.mkv'], status: null },
     });
     await expect(setTransferFilesStatus(5, ['zz'], 'paused')).rejects.toThrow('bad path');
+  });
+});
+
+describe('renaming a download', () => {
+  it('asks what it would touch, then sends the name; the server says why not', async () => {
+    const fetchMock = stubFetch(jsonResponse({ name: 'ABC', ext: '.mp4' }));
+    await expect(fetchRenameInfo(5)).resolves.toEqual({ name: 'ABC', ext: '.mp4' });
+    expect(sentRequest(fetchMock)).toMatchObject({ url: api('/api/downloads/5/rename'), method: 'GET' });
+    const post = stubFetch(jsonResponse({ renamed: true }));
+    await expect(renameDownload(5, 'New')).resolves.toEqual({ renamed: true });
+    expect(sentRequest(post)).toMatchObject({ url: api('/api/downloads/5/rename'), method: 'POST', body: { name: 'New' } });
+    stubFetch(jsonResponse({ error: 'It is still downloading' }, 409));
+    await expect(renameDownload(5, 'New')).rejects.toThrow('It is still downloading');
   });
 });
 

@@ -26,6 +26,11 @@ vi.mock('./TransferFilesModal', () => ({
     <div data-testid="files-modal"><span>files of {download.file}</span><button onClick={onClose}>close-files</button></div>,
 }));
 
+vi.mock('./RenameDownloadModal', () => ({
+  RenameDownloadModal: ({ download, onClose }: { download: Download; onClose: () => void }) =>
+    <div data-testid="rename-modal"><span>rename {download.file}</span><button onClick={onClose}>close-rename</button></div>,
+}));
+
 function LocationProbe() {
   const loc = useLocation();
   return <output data-testid="location">{loc.pathname}{loc.search}</output>;
@@ -438,5 +443,23 @@ describe('DownloadItem - low-disk protection', () => {
     }));
     renderItem(row);
     expect(await screen.findByText('Not enough room on /mnt/a')).toBeInTheDocument();
+  });
+});
+
+describe('DownloadItem - rename', () => {
+  it('is offered on a finished download, on desktop and on a phone', () => {
+    renderItem(makeDownload({ status: 'done', file: 'a.mkv' }));
+    fireEvent.click(tipButton('Rename'));
+    expect(screen.getByTestId('rename-modal')).toHaveTextContent('rename a.mkv');
+    fireEvent.click(screen.getByText('close-rename'));
+    expect(screen.queryByTestId('rename-modal')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Rename'));
+    expect(screen.getByTestId('rename-modal')).toBeInTheDocument();
+  });
+
+  it.each(['downloading', 'waiting', 'paused', 'stopped', 'failed'] as const)('is not offered while %s', status => {
+    renderItem(makeDownload({ status }));
+    expect(screen.queryByLabelText('Rename')).toBeNull();
+    expect(screen.queryByText('Rename', { selector: 'div' })).toBeNull();
   });
 });

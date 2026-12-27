@@ -11,6 +11,7 @@ export const qk = {
   // Not under ['downloads']: the realtime layer patches every key there as
   // an infinite-query list.
   transferFiles: (downloadId: number) => ['transfer-files', downloadId] as const,
+  renameInfo: (downloadId: number) => ['rename-info', downloadId] as const,
   subtitles: (sourceKey: string) => ['subtitles', sourceKey] as const,
   mediaInfo: (sourceKey: string) => ['media-info', sourceKey] as const,
   internetSpeed: () => ['speedtest', 'internet'] as const,

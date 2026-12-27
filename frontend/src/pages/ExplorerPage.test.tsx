@@ -484,6 +484,18 @@ describe('ExplorerPage - rename and new folder', () => {
     expect(within(row(`${X}/clip.mp4`)).queryByRole('textbox')).toBeNull();
   });
 
+  it('says what still points at a renamed destination folder', async () => {
+    vi.mocked(files.renamePath).mockResolvedValue({
+      entry: entry(X, 'film.mp4'), downloads: 3, warnings: ['/x is still where youtube.com saves'] });
+    await renderPage();
+    fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
+    key('F2');
+    const input = within(row(`${X}/clip.mp4`)).getByDisplayValue('clip.mp4');
+    fireEvent.change(input, { target: { value: 'film.mp4' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(toasts.toasts[0]?.message).toBe('/x is still where youtube.com saves'));
+  });
+
   it('Escape cancels the editor; a failed rename is toasted', async () => {
     vi.mocked(files.renamePath).mockRejectedValue(new Error('Name taken'));
     await renderPage();

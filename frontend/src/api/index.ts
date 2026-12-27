@@ -264,6 +264,45 @@ export async function fetchTransferFiles(downloadId: number): Promise<TransferFi
   return body;
 }
 
+/** What renaming a finished download would touch. */
+export interface RenameInfo {
+  /** The part that can be edited; `ext` stays as it is ('' for a folder). */
+  name: string;
+  ext: string;
+  is_dir: boolean;
+  path: string;
+  /** The movie folder renamed along with its film, if any. */
+  folder: string | null;
+  /** Subtitles, posters... named after it, renamed too. */
+  sidecars: string[];
+}
+
+export interface RenameResult {
+  renamed: boolean;
+  download: Download;
+  path: string;
+  folder: string | null;
+  sidecars: number;
+  /** Something the user should know, e.g. a VR lens tag that is gone. */
+  note: string | null;
+}
+
+async function renameRequest<T>(id: number, init?: RequestInit): Promise<T> {
+  const response = await authFetch(`/api/downloads/${id}/rename`, init);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || 'Failed to rename the download');
+  return body;
+}
+
+export const fetchRenameInfo = (id: number) => renameRequest<RenameInfo>(id);
+
+/** Rename the file (or folder) on disk and its record. `name` has no extension. */
+export const renameDownload = (id: number, name: string) => renameRequest<RenameResult>(id, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name }),
+});
+
 export interface FetchDownloadsOptions {
   search?: string;
   /** 'on_disk': finished downloads whose file is still on the home server */

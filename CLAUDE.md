@@ -84,6 +84,7 @@ Main Thread
 |  |- files.py                      # Filesystem service for the file explorer (mounts, listing, ops, thumbs)
 |  |- movie_folders.py              # Per-destination-folder movie folders (ABC.mp4 -> ABC/ABC.mp4) + theme.mp3 via yt-dlp
 |  |- media_servers.py              # Jellyfin/Plex: rescan a finished download's path (debounced worker, retries, path mappings)
+|  |- download_rename.py            # Renaming a finished download on disk + its records (list action and explorer rename)
 |  |- remote_files.py               # The VPS as a second explorer drive, over SFTP (`vps:` paths)
 |  |- file_transfers.py             # Background copy/move jobs for the explorer (progress, cancel)
 |  |- jobs.py                       # Maintenance job bodies + schedule store + JobScheduler thread
@@ -146,6 +147,7 @@ Main Thread
 |        |- SpeedLimitSettings.tsx  # Settings → Speed limits: limit in force, overall limit, schedule rules
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
+|        |- RenameDownloadModal.tsx  # Rename a finished download (stem only; what goes along; why not)
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
 |        |- ThemePlayButton.tsx     # ▶ a saved theme.mp3 (one page-wide Audio)
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
@@ -248,6 +250,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `GET /api/analytics` - Time-series & breakdown analytics
 - `GET /api/downloads/<id>/files` - The files inside a VPS pull and how far each is locally: `{source: live|vps|local, is_dir, error, files: [{path, size, local_size, state: done|downloading|partial|pending|on_disk}]}` (`VpsDownloader.file_listing()`). A running transfer answers from its own plan (`self.plans`, which knows the file being written); otherwise the plan is rebuilt over the pooled SFTP session; with the VPS unreachable only the local side is listed (`on_disk`). `_plan()` is shared with the transfer itself, so the view and the pull can't disagree about where a file lands. **Rename rules apply differently per pull** - a single-file pull renames the file, a folder pull only its top folder - so a file pulled on its own first sits under its renamed name (`ep 01.mkv`) while the folder pull looks for `ep.01.mkv`. `existing_variant()` (`web_app/helpers.py`) resolves that: for a folder pull's files (and the torrent details' on-disk check) a missing path falls back to the renamed name if that exists, so the copy already there counts as done - or is resumed - instead of being fetched again beside it. UI: a "N files" link on a VPS row with `file_count > 1` opens `TransferFilesModal` (unfinished files first, filter box past 8, polled every 3s while downloading); `download:files` `{message_id, file_count}` tells the list as soon as a pull has counted its files
 - `POST /api/downloads/<id>/files/status` - `{paths, status: 'paused'|'skipped'|null}` -> `{file_status, status, restarted: started|waiting|null}`; `status` is required (null clears). Saved on the record and applied live (`VpsDownloader.set_files_status()` edits the dict the running transfer reads): marking the file being written raises `_FileSkipped` from the progress callback, so its bytes are kept and the transfer moves to the next file. The transfer runs in **passes**, so a file cleared after its turn went by is fetched by the next pass. **Paused vs skipped**: a paused file holds the pull back - when every file still missing is paused, the pull itself is `paused`; a skipped file is left out - it doesn't count toward `total_bytes`/progress, and a pull whose only missing files are skipped finishes `done`. Missing files that nobody marked make it `stopped`, since that wasn't the user's call. For a pull that isn't running, the route settles its status from what is left (`remaining()`, which needs the VPS side; out of reach, the status is left alone): skipping the last missing file marks it `done`, pausing it marks it `paused`. `paused` is never auto-resumed (watchdog), like a paused Telegram download. Clearing a file of a stopped/failed/paused/done pull restarts it through `_restart_vps_pull()` (`admit_existing()` + `resume_download()`, the retry button's path). The row's Resume on a paused VPS pull (`/api/resume`) and the queue's `resume_all()` clear the **paused** entries first - resuming the pull means resuming its files, or it would start and pause again at once - while skipped files stay skipped. UI: the modal's Action column - ⏸/▶ and ⏭ skip per unfinished file, ↺ to include a skipped one again, and 👁 on a finished file (`local_path` in the listing): a video plays in `VideoPlayerModal` via the explorer's stream route, anything else opens in the file explorer with the file selected. Pause/skip buttons are hidden when only the local side could be listed; view still works
+- `GET /api/downloads/<id>/rename` - what a rename would touch: `{name, ext, is_dir, path, folder, sidecars}`, or the reason it can't be done (404/409/403). `POST` `{name}` - rename it on disk and in the list -> `{renamed, download, path, folder, sidecars, note}` (see *Renaming a download*)
 - `POST /api/retry` - Restart a failed/stopped download from the bytes on disk (via `backend/resume.py`; 400/404/500 carry the reason)
 - `POST /api/stop` - Stop active download
 - `POST /api/pause` / `POST /api/resume` - Telegram only
@@ -454,7 +457,8 @@ daemon thread alongside the Flask/asyncio/VPS threads.
 Live filesystem access - every call reads the disk, nothing is indexed or cached.
 - `GET /api/files/roots` - Sidebar places, grouped `drive` / `folder` / `configured`: every real mount from `/proc/mounts` with live capacity, then Home + `DOWNLOAD_DIR`, then DownLee's own destination folders (source mappings, VPS watch-folder destinations, torrent `local_dir`); `?include_hidden=true` includes secured ones
 - `POST /api/files/list` - `{path?, show_hidden?}` -> entries + `writable`, `usage`, `mount`, `trash`
-- `POST /api/files/mkdir` / `rename` / `delete` (`{paths, permanent?}`) / `transfer` (`{paths, dest, move}`) / `upload` (multipart)
+- `POST /api/files/rename` - `{path, name}` -> `{entry, downloads, warnings}`: the downloads at or below the path follow (see *Renaming a download*)
+- `POST /api/files/mkdir` / `delete` (`{paths, permanent?}`) / `transfer` (`{paths, dest, move}`) / `upload` (multipart)
 - `GET /api/files/transfers` - local copy/move jobs (running + finished in the last 10 min); `GET /api/files/transfers/<id>/files` (`{files: [{path, rel, size, state, rename, error?, done?}], counts, truncated}`); `POST /api/files/transfers/<id>/files/pause` (`{paths, paused: bool}` -> fresh listing + `changed`; 409 once finished); `POST /api/files/transfers/<id>/cancel`; `POST /api/files/transfers/ack` (`{ids}`); `DELETE /api/files/transfers/<id>` (finished only, else 409)
 - `POST /api/files/search` (recursive, capped by results **and** a wall-clock deadline), `POST /api/files/size` (on-demand `du`), `POST /api/files/text` (preview head)
 - `POST /api/files/thumb/warm` - `{paths}`; queue a page of previews on the generation pool and return at once
@@ -544,6 +548,7 @@ so every device sees one shared history.
 - `download:status` - Status change (downloading -> done/failed/stopped)
   - `{message_id, status, error?}`
 - `download:deleted` - Soft delete notification
+- `download:renamed` - A download's file was renamed (list, explorer, or the rename rules' apply): `{id, message_id, file, subfolder?, file_deleted?, theme?}`, matched by `id`; `{bulk: true, count}` when a renamed folder moved more than 50 - refetch
 - `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
 - `stats` - Updated aggregate stats
 - `disk:hold` - A disk went into or out of hold `{disk, held, low, count, free, min_free}`; one per disk
@@ -848,6 +853,60 @@ User-defined regexes rewrite a download's filename **before the transfer starts*
 - `apply_to_existing(dry_run)` replays the chain over **completed downloads only**, so it can never race a running transfer. Collisions resolve via `unique_name()` (" (2)") rather than aborting the batch.
 
 Routes in `web_app/routes/rename_rules.py`; UI in `frontend/src/components/RenameRulesSettings.tsx` (Settings → Renaming), which previews rules against real filenames from the library and requires a dry run before it will touch anything.
+
+## Renaming a download
+
+`backend/download_rename.py`: the pencil on a finished row (`RenameDownloadModal`,
+`rename_download()`) and the file explorer's rename (`rename_path()`), over
+one engine so the two can't drift.
+
+- **A record is located, not stored as a path**, so following a rename means
+  finding every finished record whose located path (first existing
+  `candidate_file_paths()`, literal or with symlinks resolved - never the bare
+  filename) is at or below the renamed one, and setting the fields that
+  locate the new path: `file`, `subfolder`, and **`dest_base` as the pin**
+  when the settings no longer lead there (a renamed destination or parent
+  folder, or a same-named file in a folder looked in first). `dest_base` wins
+  for every source, not only VPS (`find_file()` takes it too). Each result
+  is checked to resolve before anything is touched. `url` never changes.
+- **Order**: refusals -> disk -> one transaction (`db.apply_rename()`:
+  records + `theme_downloads.movie_dir`) -> `download:renamed`. A failure on
+  disk or in the database renames everything back; if even that fails, the
+  error names what was left where. Nothing is ever overwritten (`_taken()`
+  tells a case-only rename on a case-insensitive disk from another file).
+- **From the list**: the stem is edited, the extension fixed; `clean_name()`
+  refuses separators, control characters, empty and too long names and drops
+  what a Windows share refuses. Sidecars named after the video go along (a
+  whitelist of types beside a loose file, everything in its own folder; not a
+  longer-named neighbour's, none when two videos share the stem). A movie
+  folder is renamed with its film only if it is the film's alone - no other
+  video at any depth, no other download's file, not a configured
+  destination; otherwise just the file. A VPS folder pull renames its top
+  folder (refused when that is a destination folder).
+- **From the explorer**: exactly the path asked for, no sidecars, extension
+  free. A folder that is, or contains, a configured destination may be
+  renamed: its finished downloads are pinned, **the settings keep the old
+  path** (the next download recreates it) and `warnings` says so in a toast.
+  A file no download points at is renamed as before (`fs.rename`).
+- **Unfinished downloads refuse** (409): not `done` can't be renamed from the
+  list, and nothing in either entrance may rename a path holding an
+  unfinished download's bytes (yt-dlp's `.part` names included) - a resume
+  finds them by name. A failed/stopped one with no bytes doesn't block, nor
+  does one whose file a finished download has since fetched.
+- **The movie-folder worker is held** (`mf.hold(paths)`): no theme/organise
+  job starts there during the rename, running ones get `HOLD_WAIT` (5s) and
+  then the rename answers "try again"; waiting theme jobs are moved to the
+  new folder. `_folder_lock` covers the daily job, which organises off the
+  worker.
+- **VR**: a projection guessed from the filename is pinned to
+  `vr_projection` when the new name has no tags; a lens profile (MKX200...)
+  can't be, so `note` says so.
+- **Still counted as pulled**: `pulled_copies()` finds files pulled one by one
+  wherever they are now (a whole-torrent pull and `fully_on_disk()` count
+  them), and `pulled_folder()` maps a torrent's files onto its renamed folder.
+- Cost: `get_download_locations()` reads only the locating columns; 5000
+  records take ~0.05s for a file, ~1s for a library folder.
+- Explorer *moves*, deletes and copies don't update records.
 
 ## File Explorer
 
@@ -1559,8 +1618,8 @@ outcome per server) - separate, so the worker never rewrites the config.
 - **Trigger**: `movie_folders.download_event(id, 'done')` calls
   `download_finished()`, which covers Telegram, yt-dlp and VPS whatever the
   folder's options; so does the file-status route when skipping the last
-  missing file finishes a pull. A saved theme and an organise run that moved
-  something call `path_changed()`. All of them only drop a note in memory.
+  missing file finishes a pull. A saved theme, an organise run that moved
+  something and a rename that downloads followed call `path_changed()`. All of them only drop a note in memory.
 - **Worker**: one lazy daemon thread; `tick(now)` does the work, so the tests
   drive it without a thread or a clock (`autostart=False`). Notes are debounced
   30 s after the last one, at most 120 s after the first. The download's path

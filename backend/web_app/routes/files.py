@@ -151,12 +151,15 @@ class FilesRoutesMixin:
         @self.app.route("/api/files/rename", methods=["POST"])
         @token_required
         def files_rename():
-            """Body: {path, name}."""
+            """Body: {path, name}. Downloads that point at the path, or below
+            it, follow (backend/download_rename.py).
+            -> {entry, downloads: how many followed, warnings: [str]}"""
             data = request.json or {}
             if rfs.is_remote(data.get("path")):
                 return jsonify({"error": "Renaming on the VPS isn't supported yet"}), 400
             try:
-                return jsonify({"entry": fs.rename(data.get("path"), data.get("name"))})
+                from backend.download_rename import rename_path
+                return jsonify(rename_path(data.get("path"), data.get("name")))
             except fs.FsError as e:
                 return _fs_error(e)
 

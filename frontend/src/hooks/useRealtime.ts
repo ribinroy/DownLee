@@ -4,6 +4,7 @@ import { connectSocket, disconnectSocket, type StatusUpdate } from '../api/socke
 import { qk } from '../api/queryKeys';
 import { notify } from '../lib/notify';
 import { diskHoldToast } from '../utils/diskGuard';
+import { applyRenamed } from './useRenameDownload';
 import type { Download, DownloadsResponse, QueueState } from '../types';
 
 type DownloadsCache = InfiniteData<DownloadsResponse> | undefined;
@@ -102,6 +103,7 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       onTheme: (t) => patchDownloads(list => list.map(d => (
         d.message_id !== t.message_id || (t.theme.status !== 'done' && t.theme.status !== 'running'
           && d.theme?.status === 'done') ? d : { ...d, theme: t.theme }))),
+      onRenamed: (r) => applyRenamed(qc, r),
       onStats: (stats) => qc.setQueryData(qk.stats(), stats),
       onQueueChanged: refreshQueue,
       // One toast per disk; the rows it holds say why themselves
