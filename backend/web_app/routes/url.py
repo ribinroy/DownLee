@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import jsonify, request, send_from_directory, Response
 from backend.config import JWT_SECRET
 from backend.database import get_db
-from backend import download_queue, metrics
+from backend import audio, download_queue, metrics
 from backend.web_app.base import (
     token_required, get_socketio, get_web_app,
     JWT_EXPIRY_DAYS, PASSWORD_CHANGE_ALLOWED_PATHS, FRONTEND_DIST,
@@ -63,6 +63,11 @@ class UrlRoutesMixin:
 
             try:
                 start_at = download_queue.parse_start_at(data.get("start_at"))
+                # Only the sound: {format?, quality?, folder?}, the rest from
+                # Settings -> Audio
+                sound = data.get("audio")
+                if sound is not None:
+                    sound = audio.parse_request(sound, self.ytdlp_downloader.get_domain(url))
             except ValueError as e:
                 return jsonify({"error": str(e)}), 400
 
@@ -78,6 +83,7 @@ class UrlRoutesMixin:
                 resolution=resolution,
                 author=author,
                 start_at=start_at,
+                audio=sound,
             )
 
             if result.get('error'):  # a new record has the key too, empty

@@ -18,6 +18,7 @@ import {
   useStopAllDownloads, useResumeAllDownloads,
 } from '../hooks/useQueue';
 import { formatBytes, formatSpeed } from '../utils/format';
+import { isConverting } from '../utils/audio';
 import { formatStartAt, fullStartAt } from '../utils/startAt';
 import { StartAtModal } from './StartAtModal';
 import { notify } from '../lib/notify';
@@ -199,7 +200,7 @@ function QueueRow({ download, running, place, firstWaiting, onStop, onEdit }: {
         <SourceChip download={download} />
         {running ? (
           <span className="hidden sm:inline shrink-0 w-20 whitespace-nowrap text-right text-[11px] tabular-nums text-slate-500">
-            {starting ? 'starting' : download.speed ? formatSpeed(download.speed) : '—'}
+            {starting ? 'starting' : isConverting(download) ? 'converting' : download.speed ? formatSpeed(download.speed) : '—'}
           </span>
         ) : (
           <>

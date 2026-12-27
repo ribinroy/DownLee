@@ -401,7 +401,10 @@ class DownloadRoutesMixin:
             # Delete the physical file if requested
             if delete_file:
                 download = db.get_download_by_message_id(message_id)
-                if download and download.get("file"):
+                # An unfinished audio download has nothing under its name yet:
+                # a file called that is another one's
+                unfinished_audio = download and download.get("audio") and download.get("status") != "done"
+                if download and download.get("file") and not unfinished_audio:
                     file_name = download["file"]
                     possible_paths = candidate_file_paths(download, file_name)
 
@@ -426,6 +429,11 @@ class DownloadRoutesMixin:
 
             # Soft delete from database
             db.delete_download_by_message_id(message_id)
+            if dl_for_thumbs and dl_for_thumbs.get("audio"):
+                # After the delete is recorded: a yt-dlp still on its way out
+                # then clears up what it writes from here on
+                from backend import audio
+                audio.discard(dl_for_thumbs)
             self.emit_deleted(message_id)
             download_queue.kick()
             return jsonify({"status": "deleted"})

@@ -154,6 +154,11 @@ def _unfinished_paths(row, specs):
         return []
     if (row.get('downloaded_from') or 'telegram') == 'telegram':
         places += [DOWNLOAD_DIR / kind / row['file'] for kind in ('Images', 'Documents')]
+    if row.get('audio'):
+        # Its bytes are in a work folder; a file of its name is another song
+        from backend.audio import work_dir
+        folder = work_dir(row)
+        places = [folder] if folder else []
     out = [p for p in places if os.path.lexists(p)]
     stem = _split(row['file'])[0] + '.'
     for parent in {p.parent for p in places}:

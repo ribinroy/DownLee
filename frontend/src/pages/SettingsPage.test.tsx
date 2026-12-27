@@ -37,6 +37,7 @@ vi.mock('../components/StatusSettings', () => ({
 vi.mock('../components/LowDiskSettings', () => ({ LowDiskSettings: () => <div data-testid="panel-low-disk" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
+vi.mock('../components/AudioSettings', () => ({ AudioSettings: () => <div data-testid="panel-audio" /> }));
 vi.mock('../components/DuplicateFinder', () => ({ DuplicateFinder: () => <div data-testid="panel-storage" /> }));
 vi.mock('../components/SessionsSettings', () => ({
   SessionsSettings: ({ onSignedOut }: { onSignedOut: () => void }) => <button data-testid="panel-sessions" onClick={onSignedOut}>sign out everywhere</button>,
@@ -111,6 +112,7 @@ describe('SettingsPage - tab routing', () => {
     expectTab('Status', 'status', 'panel-status');
     expectTab('Sources', 'sources', 'panel-sources');
     expectTab('Movies & themes', 'folders', 'panel-folders');
+    expectTab('Audio', 'audio', 'panel-audio');
     expectTab('Renaming', 'renaming', 'panel-renaming');
     expectTab('Telegram', 'telegram', 'panel-telegram');
     expectTab('Queries', 'queries', 'panel-queries');
@@ -352,7 +354,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(16);
+    expect(switches).toHaveLength(17);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -360,7 +362,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'status', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
+      ['password', 'status', 'sources', 'folders', 'audio', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });

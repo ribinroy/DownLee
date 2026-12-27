@@ -74,6 +74,8 @@ def _configured_roots(seen, include_hidden=False):
             # A hidden client is secured like a secured source: its folder stays
             # out of the list until the secured view is unlocked
             note(cfg.get('local_dir'), client, cfg.get('hidden'))
+        from backend.audio import configured_folder
+        note(configured_folder(), 'Audio')
     except Exception as e:  # noqa: BLE001 - the sidebar must still render
         print(f"file explorer: could not read configured folders: {e}")
 

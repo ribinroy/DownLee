@@ -64,7 +64,7 @@ def test_download_passes_the_selection_and_signs_it_with_the_user(app, client, d
     url, loop, kw = ytdlp.started[0]
     assert url == 'https://v/1' and loop is app.event_loop
     assert kw == {'format_id': '22', 'title': 'Clip', 'ext': 'mp4', 'filesize': 123,
-                  'resolution': '720p', 'author': 'admin', 'start_at': None}
+                  'resolution': '720p', 'author': 'admin', 'start_at': None, 'audio': None}
 
 
 def test_a_refused_download_is_a_400(client, db, auth, ytdlp):

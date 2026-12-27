@@ -1,3 +1,5 @@
+import type { AudioFormat, AudioQuality } from '../utils/audio';
+
 export interface FileMeta {
   video?: {
     codec: string;
@@ -44,6 +46,9 @@ export interface Download {
   thumb_count: number;  // Number of thumbnail images available
   hidden?: boolean;  // Computed: source/watchfolder is secured
   dest_folder?: string | null;  // Computed: configured destination folder
+  dest_base?: string | null;  // The folder it was started with, where that isn't its source's
+  /** Only the sound was asked for; null/absent = a normal download. */
+  audio?: { format: AudioFormat; quality: AudioQuality } | null;
   queue_position?: number | null;  // Place in the download queue while waiting
   /** /api/queue only: why this waiting download is held back by its disk. */
   hold?: DiskHold | null;
@@ -104,6 +109,17 @@ export interface UrlCheckResult {
   uploader?: string;
   formats?: VideoFormat[];
   best_format_id?: string;
+  /** The link's sound, for "audio only"; null when it has none. */
+  audio?: {
+    /** It has AAC, which goes into an M4A as it is. */
+    aac: boolean;
+    /** There is no picture: a song or a podcast. */
+    only: boolean;
+    /** Bytes to fetch per format, where known. */
+    size: Record<AudioFormat, number | null>;
+    /** Where it is saved unless another folder is picked. */
+    folder: string;
+  } | null;
 }
 
 export interface Stats {

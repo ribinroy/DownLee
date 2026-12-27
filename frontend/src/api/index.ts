@@ -1,4 +1,5 @@
 import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult } from '../types';
+import type { AudioFormat, AudioQuality } from '../utils/audio';
 
 export const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : '';
 const TOKEN_KEY = 'auth_token';
@@ -559,6 +560,8 @@ export interface DownloadOptions {
   resolution?: string;
   /** Start then instead of now (ISO, UTC). */
   start_at?: string;
+  /** Only the sound; what is left out comes from Settings -> Audio. */
+  audio?: { format?: AudioFormat; quality?: AudioQuality; folder?: string };
 }
 
 export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string }> {

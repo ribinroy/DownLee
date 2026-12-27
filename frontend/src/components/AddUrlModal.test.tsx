@@ -7,9 +7,15 @@ import { captureToasts } from '../test/toasts';
 import { AddUrlModal } from './AddUrlModal';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 
+import { fetchAudioSettings, saveAudioSettings, type AudioSettings } from '../api/audio';
+
 vi.mock('../api', () => ({
   fetchTorrentConfig: vi.fn(), fetchVpsFolders: vi.fn(), fetchMappings: vi.fn(),
-  addTorrent: vi.fn(), addTorrentFile: vi.fn(), checkUrl: vi.fn(), downloadUrl: vi.fn(),
+  addTorrent: vi.fn(), addTorrentFile: vi.fn(), checkUrl: vi.fn(), downloadUrl: vi.fn(), browseLocal: vi.fn(),
+}));
+vi.mock('../api/audio', () => ({ fetchAudioSettings: vi.fn(), saveAudioSettings: vi.fn() }));
+vi.mock('./FolderBrowser', () => ({
+  FolderBrowser: ({ onConfirm }: { onConfirm: (paths: string[]) => void }) => <button onClick={() => onConfirm(['/mnt/Mixes'])}>pick folder</button>,
 }));
 
 const clientConfig = (over: Partial<api.TorrentClientConfig> = {}): api.TorrentClientConfig => ({
@@ -134,6 +140,81 @@ describe('AddUrlModal - URL check and download', () => {
     expect(screen.getByRole('button', { name: /Download/ })).not.toHaveTextContent('(');
     fireEvent.keyDown(screen.getByPlaceholderText('A video'), { key: 'Enter' });
     await waitFor(() => expect(api.downloadUrl).toHaveBeenCalledWith(expect.objectContaining({ format_id: 'best', title: 'A video', filesize: 3 * 1024 ** 2 })));
+  });
+
+  describe('audio only', () => {
+    const settings = (over: Partial<AudioSettings> = {}): AudioSettings => ({
+      folder: '/dl/Music', is_default: true, default_folder: '/dl/Music', problem: null, format: 'm4a', quality: '256', ...over,
+    });
+    const sound = (over: Partial<NonNullable<UrlCheckResult['audio']>> = {}) => ({
+      aac: true, only: false, size: { mp3: 500, m4a: 400 }, folder: '/dl/Music', ...over,
+    });
+    const check = async (audio: UrlCheckResult['audio'], saved = settings()) => {
+      vi.mocked(fetchAudioSettings).mockResolvedValue(saved);
+      vi.mocked(api.checkUrl).mockResolvedValue(checkResult({ audio }));
+      vi.mocked(api.downloadUrl).mockResolvedValue({ error: null } as never);
+      renderModal();
+      typeUrl('https://youtube.com/1');
+      fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+      await screen.findByText('URL supported');
+    };
+    const download = () => screen.getByRole('button', { name: /^Download/ });
+    const sent = async () => {
+      fireEvent.click(download());
+      await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+      return vi.mocked(api.downloadUrl).mock.calls[0][0];
+    };
+
+    it('is not offered for a link without sound', async () => {
+      await check(null);
+      expect(screen.queryByRole('group', { name: 'What to save' })).toBeNull();
+      expect(fetchAudioSettings).not.toHaveBeenCalled();
+    });
+
+    it('starts from the settings and leaves the rest of the choice to them', async () => {
+      await check(sound());
+      expect(screen.getAllByRole('radio')).toHaveLength(3);
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      expect(screen.queryAllByRole('radio')).toEqual([]);
+      expect(screen.queryByText('/dl/YouTube')).toBeNull();   // the source's own folder is for its videos
+      expect(screen.getByText('/dl/Music')).toBeInTheDocument();
+      expect(await screen.findByText('Original sound, not converted')).toBeInTheDocument();
+      expect(download()).toHaveTextContent('(M4A)');
+      expect(await sent()).toEqual({ url: 'https://youtube.com/1', title: 'A video', filesize: 400, audio: { format: 'm4a' } });
+    });
+
+    it('takes another format, quality and folder for this one', async () => {
+      await check(sound());
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mp3' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Audio quality' }), { target: { value: '320' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+      fireEvent.click(screen.getByText('pick folder'));
+      expect(screen.getByText('/mnt/Mixes')).toBeInTheDocument();
+      expect(await sent()).toEqual({
+        url: 'https://youtube.com/1', title: 'A video', filesize: 500, audio: { format: 'mp3', quality: '320', folder: '/mnt/Mixes' },
+      });
+      expect(saveAudioSettings).not.toHaveBeenCalled();
+    });
+
+    it('is picked already when there is no picture', async () => {
+      await check(sound({ only: true, aac: false }));
+      expect(screen.getByRole('button', { name: 'Audio only' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Original file' }));
+      expect(await sent()).toMatchObject({ format_id: 'f720' });
+      expect(vi.mocked(api.downloadUrl).mock.calls[0][0]).not.toHaveProperty('audio');
+    });
+
+    it('a music folder that is gone holds it back until another is picked', async () => {
+      await check(sound(), settings({ problem: '/dl/Music is not there' }));
+      expect(download()).toBeEnabled();   // the video goes elsewhere
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('/dl/Music is not there');
+      expect(download()).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+      fireEvent.click(screen.getByText('pick folder'));
+      expect(download()).toBeEnabled();
+    });
   });
 
   it('schedules for a quick choice, or a time that is still ahead', async () => {

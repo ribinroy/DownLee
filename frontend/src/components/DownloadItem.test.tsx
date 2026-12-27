@@ -63,6 +63,15 @@ beforeEach(() => {
 });
 
 describe('DownloadItem - progress and status', () => {
+  it('an audio download says it is converting instead of a speed of nothing', () => {
+    renderItem(makeDownload({
+      progress: 99, speed: 0, downloaded_bytes: 100, total_bytes: 100, dest_base: '/mnt/Music', audio: { format: 'mp3', quality: 'best' },
+    }));
+    expect(screen.getAllByText('Converting…').length).toBeGreaterThan(1);   // desktop + mobile
+    expect(screen.queryByText(/Speed:/)).toBeNull();
+    expect(screen.getAllByText('/mnt/Music').length).toBeGreaterThan(0);
+  });
+
   it('a running download shows the percentage, bytes, speed and ETA, no status badge', () => {
     renderItem(makeDownload({ progress: 42.5, downloaded_bytes: 42_500, total_bytes: 100_000, speed: 2048, pending_time: 75 }));
     expect(screen.getAllByText('42.5%').length).toBeGreaterThan(0);

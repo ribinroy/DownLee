@@ -22,6 +22,7 @@ export const qk = {
     ['duplicates', 'results', scanId, search, includeHidden] as const,
   status: (includeHidden: boolean) => ['status', includeHidden] as const,
   mediaServers: () => ['settings', 'media-servers'] as const,
+  audioSettings: () => ['settings', 'audio'] as const,
   speedLimits: () => ['settings', 'speed-limits'] as const,
   vrSettings: () => ['vr', 'settings'] as const,
   downloadProjection: (downloadId: number) => ['vr', 'projection', downloadId] as const,

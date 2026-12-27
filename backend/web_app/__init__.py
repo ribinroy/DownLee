@@ -55,6 +55,7 @@ from backend.web_app.routes.duplicates import DuplicatesRoutesMixin
 from backend.web_app.routes.media_servers import MediaServersRoutesMixin
 from backend.web_app.routes.disk_guard import DiskGuardRoutesMixin
 from backend.web_app.routes.status import StatusRoutesMixin
+from backend.web_app.routes.audio import AudioRoutesMixin
 
 
 # Python's mimetypes table predates .webmanifest on most distros; without this
@@ -97,6 +98,7 @@ class WebApp(
     SpeedLimitRoutesMixin,
     DiskGuardRoutesMixin,
     StatusRoutesMixin,
+    AudioRoutesMixin,
 ):
     def __init__(self, download_tasks, ytdlp_downloader=None, event_loop=None, telegram_downloader=None, vps_downloader=None):
         self.download_tasks = download_tasks
@@ -168,7 +170,8 @@ class WebApp(
                     folder = best.get('folder') or folder
                     hidden = hidden or bool(best.get('is_secured'))
             d['hidden'] = hidden
-            d['dest_folder'] = folder
+            # Audio goes to the folder it was added with, not to its source's
+            d['dest_folder'] = d['dest_base'] if d.get('audio') else folder
         return downloads
 
     def get_downloads_data(self, search='', filter_type='all', sort_by='created_at', sort_order='desc',
@@ -443,6 +446,7 @@ class WebApp(
         self.register_speedtest_routes()
         self.register_vr_routes()
         self.register_folder_options_routes()
+        self.register_audio_routes()
         self.register_duplicates_routes()
         self.register_media_servers_routes()
         self.register_speed_limit_routes()
