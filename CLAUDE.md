@@ -76,7 +76,7 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, speed_limits)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
@@ -91,6 +91,9 @@ Main Thread
 |  |- torrent_watch.py              # Polls the torrent clients; stops finished torrents from seeding
 |  |- resume.py                     # Single resume path shared by /api/retry and the watchdog
 |  |- download_queue.py             # Concurrency limits + the waiting line (QueueRunner thread)
+|  |- bandwidth.py                  # Download speed limit: schedule + the token bucket every local download pays into
+|  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
+|  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
 |  |- vr.py                         # HereSphere/DeoVR library feed: key, projection guess, the two JSON shapes
@@ -133,6 +136,7 @@ Main Thread
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
+|        |- SpeedLimitSettings.tsx  # Settings → Speed limits: limit in force, overall limit, schedule rules
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
@@ -659,6 +663,59 @@ owns all of it.
   drags, so a phone can still scroll), ⚡ to start now, ✕ to leave the queue. Secured sources' rows are counted, not named, unless secured items are
   shown. List rows show "Waiting · #n", read live from the queue query
   (`useQueuePlace`).
+
+## Download Speed Limits
+
+Settings → **Speed limits** (tab id `speed`). One ceiling for all running local
+downloads together - Telegram, yt-dlp, VPS SFTP; not torrents, which run on the
+VPS. `backend/bandwidth.py` owns the settings, the schedule and the bucket.
+
+- **Settings**: one `speed_limits` JSON blob, `{limit, rules: [{id, enabled,
+  start, end, days, limit}]}`, limits in **bytes/s** (null = unlimited, floor
+  50 KB/s; the UI's MB is 1024² like every other size in the app).
+- **Precedence: the first enabled rule in the list covering now wins,
+  outright**; limits are never combined, and a rule saying "unlimited" beats the
+  base limit. No rule matching -> the base `limit`. A window belongs to the day
+  it **starts** on (Mon 22:00-06:00 runs into Tuesday), its end is exclusive,
+  start == end is 24 hours. Server local time, Monday = 0.
+- **Routes**: `GET /api/settings/speed-limits` -> the settings plus `current`
+  `{limit, rule_id}` (null id = the base), `next` `{at, limit, rule_id}` (the
+  next time the *limit* changes, not merely the rule), `now`, `tz`. `PUT` takes
+  `limit` and/or `rules` (the whole ordered list) and answers the same shape.
+- **The bucket is post-paid and first come first served.** A handler writes what
+  it received, then `limiter.acquire(n)` (thread) / `await acquire_async(n)`
+  (event loop) waits while the bucket is overdrawn; nothing received is dropped,
+  so resume is untouched. Payments go in 128 KB slices so different chunk sizes
+  get equal shares. Sleeps are at most 0.25 s and re-read the limit each time:
+  a save, a schedule boundary, a stop or a pause applies at once. With no limit
+  it costs a clock read. `limiter` is a process global that caches the settings;
+  conftest resets it per test.
+- **SFTP** also shrinks its request window under a limit (`_batch_size()`), or
+  8 MiB would arrive at line speed and then sit there. Keepalives come from
+  paramiko's own thread. **Telethon** has no request outstanding while a chunk
+  waits. A slowed download can outlive its Telegram file reference (hours), so a
+  retry after `FileReferenceExpiredError` refetches the message's media.
+- **yt-dlp** can't change `--limit-rate` once running, and restarting it loses
+  the bytes of a server without ranges. Instead `YtdlpGovernor` puts a small
+  plugin on its `PYTHONPATH` that replaces `FileDownloader.slow_down`: after each
+  block it reports the size over an inherited socketpair and waits for the grant
+  from the shared bucket. It is loaded on every run so a limit switched on later
+  reaches running downloads; without a limit it is one non-blocking read per
+  block. Limits of it: anything yt-dlp hands to **ffmpeg** (some live streams)
+  is not limited; if a yt-dlp upgrade ever breaks the plugin, `--limit-rate`
+  (passed when a limit is in force at launch) still caps that process, unshared
+  and fixed, and a warning is logged. The browser fallback is limited only in
+  its direct (aiohttp) download, not when Chromium fetches the file. Theme songs
+  and URL checks are not counted.
+- **The watchdog**: recorded progress of a slowed download can stand still for
+  longer than `NET_STALL_SECONDS` (yt-dlp reports tenths of a percent - 50 MB on
+  a 50 GB file). `limiter.quiet_for(message_id)` says when it last received bytes
+  under the limit, and the stall sweep and the post-outage check leave it alone
+  while that is recent. One that really died receives nothing and is restarted.
+- UI: `components/SpeedLimitSettings.tsx`, `hooks/useSpeedLimits.ts` (optimistic,
+  saves run one at a time as each carries the whole rule list),
+  `utils/speedLimits.ts`. Numbers and times save on blur/Enter, not per key press,
+  since every save applies to running downloads. A new rule starts switched off.
 
 ## Download Flow
 

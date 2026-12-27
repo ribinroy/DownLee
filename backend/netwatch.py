@@ -36,6 +36,7 @@ import time
 from backend.config import (
     NET_PROBE_HOSTS, NET_PROBE_INTERVAL, NET_STALL_SECONDS,
 )
+from backend.bandwidth import limiter
 from backend.database import get_db
 from backend.resume import resume_download
 
@@ -148,6 +149,8 @@ class NetworkWatchdog(threading.Thread):
             if status == 'failed':
                 self._resume(download, force=False, reason="failed while the link was down")
             elif status == 'downloading' and (download.get('downloaded_bytes') or 0) <= bytes_before:
+                if self._held_back(message_id, RECONNECT_GRACE):
+                    continue  # slow because of the speed limit; the stall sweep still watches it
                 # Still "downloading" but not a byte moved since the outage:
                 # whatever it is waiting on is never coming back.
                 self._resume(download, force=True, reason="no progress since the link dropped")
@@ -203,6 +206,9 @@ class NetworkWatchdog(threading.Thread):
             if not previous or previous[0] != bytes_now:
                 marks[message_id] = (bytes_now, now)   # moving, or newly seen
                 continue
+            if self._held_back(message_id, self.stall_seconds):
+                marks[message_id] = (bytes_now, now)  # slow on purpose, not stalled
+                continue
             marks[message_id] = previous
             if now - previous[1] < self.stall_seconds:
                 continue
@@ -216,6 +222,15 @@ class NetworkWatchdog(threading.Thread):
         self._marks = marks
 
     # --- Helpers ----------------------------------------------------------
+    @staticmethod
+    def _held_back(message_id, within):
+        """Whether the speed limit is why this download shows no progress: it
+        is being held back, or received bytes under the limit in the last
+        `within` seconds. A dead one receives nothing, so it still counts as
+        stalled once that long has passed."""
+        quiet = limiter.quiet_for(message_id)
+        return quiet is not None and quiet < within
+
     def _downloading(self):
         return get_db().get_downloads_by_status('downloading')
 
