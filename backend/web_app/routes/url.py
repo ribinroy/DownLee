@@ -8,7 +8,7 @@ from pathlib import Path
 from flask import jsonify, request, send_from_directory, Response
 from backend.config import JWT_SECRET
 from backend.database import get_db
-from backend import metrics
+from backend import download_queue, metrics
 from backend.web_app.base import (
     token_required, get_socketio, get_web_app,
     JWT_EXPIRY_DAYS, PASSWORD_CHANGE_ALLOWED_PATHS, FRONTEND_DIST,
@@ -42,7 +42,8 @@ class UrlRoutesMixin:
         @self.app.route("/api/url/download", methods=["POST"])
         @token_required
         def api_download_url():
-            """Start a download from URL using yt-dlp"""
+            """Start a download from URL using yt-dlp - or, with `start_at` (an
+            ISO time with its offset), put it in the queue to start then."""
             data = request.json
             url = data.get("url")
             format_id = data.get("format_id")
@@ -60,6 +61,11 @@ class UrlRoutesMixin:
             if not self.event_loop:
                 return jsonify({"error": "Event loop not available"}), 500
 
+            try:
+                start_at = download_queue.parse_start_at(data.get("start_at"))
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+
             # Get the logged-in user's username as the author
             author = request.user.get('username') if hasattr(request, 'user') else None
 
@@ -71,9 +77,10 @@ class UrlRoutesMixin:
                 filesize=filesize,
                 resolution=resolution,
                 author=author,
+                start_at=start_at,
             )
 
-            if 'error' in result:
+            if result.get('error'):  # a new record has the key too, empty
                 return jsonify(result), 400
 
             return jsonify(result)

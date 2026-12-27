@@ -42,6 +42,14 @@ describe('ToDownloadPill', () => {
     expect(screen.queryByText('/mnt/unplugged')).toBeNull();
   });
 
+  it('says when downloads are put off to a set time', async () => {
+    renderWithClient(<ToDownloadPill stats={makeStats({ ...stats, scheduled_count: 2, scheduled_bytes: 5 * GB })} showSecured={false} />);
+    expect(button()).toHaveAccessibleName(/2 scheduled for later: 5\.00 GB/);
+    expect(button()).toHaveTextContent('100.00 GB2');
+    fireEvent.click(button());
+    expect(screen.getByText('The space below counts those too')).toBeInTheDocument();
+  });
+
   it('a tap toggles it, a tap elsewhere or Escape closes it', () => {
     renderWithClient(<ToDownloadPill stats={stats} showSecured={false} />);
     fireEvent.click(button());

@@ -17,6 +17,7 @@ import {
 import { useVpsConfig, useVpsFolders } from '../hooks/useVps';
 import { useRealtime, type RealtimeCallbacks } from '../hooks/useRealtime';
 import { applyUpdate } from '../lib/pwa';
+import { formatStartAt } from '../utils/startAt';
 
 const EMPTY_STATS: Stats = {
   total_downloaded: 0, total_size: 0, pending_bytes: 0, total_speed: 0,
@@ -140,7 +141,9 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   // Realtime: socket patches the query cache; surface toasts + connection state.
   const realtimeCb: RealtimeCallbacks = useMemo(() => ({
     onConnectedChange: setConnected,
-    onNewDownload: (d) => addToast({ type: 'info', title: 'Download Started', message: d.file, duration: 3000 }),
+    onNewDownload: (d) => addToast(d.start_at
+      ? { type: 'info', title: 'Download Scheduled', message: `${d.file} starts ${formatStartAt(d.start_at)}`, duration: 5000 }
+      : { type: 'info', title: 'Download Started', message: d.file, duration: 3000 }),
     onStatusChange: (s, d) => {
       if (!d) return;
       if (s.status === 'done') addToast({ type: 'success', title: 'Download Complete', message: d.file, duration: 5000 });

@@ -1,11 +1,14 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Link, Loader2, AlertCircle, CheckCircle, Download, Folder, Magnet, Send, Upload } from 'lucide-react';
+import { X, Link, Loader2, AlertCircle, CalendarClock, CheckCircle, Download, Folder, Magnet, Send, Upload } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { fetchMappings, type TorrentClient } from '../api';
 import { qk } from '../api/queryKeys';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 import { formatBytes } from '../utils/format';
+import { START_NOW, startProblem, startTime, type StartChoice } from '../utils/startAt';
+import { notify } from '../lib/notify';
+import { StartAtPicker } from './StartAtPicker';
 import { TORRENT_CLIENTS } from '../utils/torrent';
 import { useTorrentConfig, useAddTorrent, useAddTorrentFile } from '../hooks/useTorrents';
 import { useVpsFolders } from '../hooks/useVps';
@@ -71,6 +74,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
   const [error, setError] = useState<string | null>(null);
   const [customFilename, setCustomFilename] = useState('');
   const [sourceMapping, setSourceMapping] = useState<SourceMapping | null>(null);
+  const [start, setStart] = useState<StartChoice>(START_NOW);
   // Magnet / .torrent -> VPS torrent client state
   const [magnetMode, setMagnetMode] = useState(false);
   const [magnetClient, setMagnetClient] = useState<TorrentClient | ''>('');
@@ -290,23 +294,27 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
   }, [checkResult?.supported]);
 
   const handleDownload = async () => {
-    if (!url.trim() || !checkResult?.supported) return;
+    if (!url.trim() || !checkResult?.supported || startProblem(start)) return;
+    const startAt = startTime(start);
 
     // Close modal immediately
     handleClose();
 
     // Start download in background
     try {
-      await downloadUrlMut.mutateAsync({
+      const res = await downloadUrlMut.mutateAsync({
         url: url.trim(),
         format_id: selectedFormat?.format_id,
         title: customFilename.trim() || checkResult.title,
         ext: selectedFormat?.ext || checkResult.ext,
         filesize: selectedFormat?.filesize || checkResult.filesize,
         resolution: selectedFormat?.resolution,
+        ...(startAt && { start_at: startAt.toISOString() }),
       });
-    } catch {
-      // Error will be shown in the download list
+      // Refused before there was a record: the list has nothing to show it on
+      if (res?.error) notify({ type: 'error', title: "Couldn't add the download", message: res.error });
+    } catch (e) {
+      notify({ type: 'error', title: "Couldn't add the download", message: (e as Error).message });
     }
   };
 
@@ -317,6 +325,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
     setError(null);
     setCustomFilename('');
     setSourceMapping(null);
+    setStart(START_NOW);
     setMagnetMode(false);
     setTorrentFiles([]);
     setBatchDone(false);
@@ -600,6 +609,13 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
               )}
             </div>
           )}
+
+          {checkResult?.supported && (
+            <div>
+              <p className="text-xs sm:text-sm text-slate-400 mb-1.5 sm:mb-2">Start at</p>
+              <StartAtPicker value={start} onChange={setStart} />
+            </div>
+          )}
         </div>
 
         {/* Custom Filename Input */}
@@ -674,7 +690,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
           ) : checkResult?.supported ? (
             <button
               onClick={handleDownload}
-              disabled={downloading}
+              disabled={downloading || !!startProblem(start)}
               className="flex-1 py-2 sm:py-2.5 px-3 sm:px-4 bg-cyan-600 hover:bg-cyan-500 disabled:bg-cyan-800 disabled:cursor-not-allowed text-white text-sm sm:text-base rounded-lg transition-colors flex items-center justify-center gap-2"
             >
               {downloading ? (
@@ -684,8 +700,8 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
                 </>
               ) : (
                 <>
-                  <Download className="w-4 h-4" />
-                  <span>Download</span>
+                  {start.kind === 'now' ? <Download className="w-4 h-4" /> : <CalendarClock className="w-4 h-4" />}
+                  <span>{start.kind === 'now' ? 'Download' : 'Schedule'}</span>
                   {selectedFormat?.resolution && selectedFormat.resolution !== 'best' && (
                     <span className="hidden sm:inline">({selectedFormat.resolution})</span>
                   )}

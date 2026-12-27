@@ -3,6 +3,7 @@ import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { useLocation } from 'react-router-dom';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
+import { formatStartAt } from '../utils/startAt';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
 import { DownloadItem } from './DownloadItem';
 import type { Download } from '../types';
@@ -12,7 +13,7 @@ vi.mock('../api', () => ({
   getVideoStreamUrl: vi.fn((id: number) => `/stream/${id}`),
   getThumbUrl: vi.fn((id: number, name: string) => `/thumbs/${id}/${name}`),
   ensureMediaToken: vi.fn(),
-  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(),
+  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(), setStartAt: vi.fn(),
   stopAllDownloads: vi.fn(), resumeAllDownloads: vi.fn(),
 }));
 // Needs locale data registered by main.tsx; the date is not what is under test.
@@ -100,6 +101,19 @@ describe('DownloadItem - progress and status', () => {
     renderItem(makeDownload({ status: 'waiting', progress: 0 }));
     expect(screen.getAllByText('Waiting')).toHaveLength(2);
     expect(await screen.findAllByText('Waiting · #2')).toHaveLength(2);
+  });
+});
+
+describe('DownloadItem - scheduled', () => {
+  it('says when it starts, and the time can be changed from the row', async () => {
+    const at = new Date(Date.now() + 30 * 60_000);
+    vi.mocked(api.fetchQueue).mockResolvedValue(makeQueueState({
+      scheduled: [makeDownload({ message_id: 'm1', status: 'waiting', start_at: at.toISOString() })],
+    }));
+    renderItem(makeDownload({ status: 'waiting', progress: 0 }));
+    expect(await screen.findAllByText(`Starts ${formatStartAt(at.toISOString())}`)).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change start time' })[0]);
+    expect(screen.getByRole('dialog', { name: 'Start at' })).toBeInTheDocument();
   });
 });
 

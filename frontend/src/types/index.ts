@@ -47,6 +47,8 @@ export interface Download {
   queue_position?: number | null;  // Place in the download queue while waiting
   /** /api/queue only: why this waiting download is held back by its disk. */
   hold?: DiskHold | null;
+  /** "Download later": not before this time (UTC); null = its normal turn. */
+  start_at?: string | null;
 }
 
 /** A waiting download its disk has no room for (backend/disk_guard.py). */
@@ -69,6 +71,8 @@ export interface QueueState {
   /** Downloads holding a slot right now, oldest first. */
   running: Download[];
   waiting: Download[];
+  /** Waiting for a set start time, next first - not in the line yet. */
+  scheduled?: Download[];
   /** Stopped + paused downloads - what "resume all" would bring back. */
   resumable: number;
 }
@@ -117,6 +121,12 @@ export interface Stats {
   waiting_count?: number;
   /** Running/waiting downloads whose size isn't known yet (not in the totals). */
   unsized_count?: number;
+  /** Downloads put off to a set time - in none of the figures above. */
+  scheduled_bytes?: number;
+  scheduled_count?: number;
+  scheduled_unsized?: number;
+  /** When the next of them starts. */
+  next_start_at?: string | null;
   /** Seconds until the whole queue finishes at the current speed; null when nothing is moving. */
   eta_seconds?: number | null;
   downloaded_count: number;

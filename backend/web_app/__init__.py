@@ -19,7 +19,7 @@ from flask_cors import CORS
 from flask_socketio import SocketIO
 from backend.config import WEB_PORT, WEB_HOST, CORS_ORIGINS
 from backend.database import get_db
-from backend import metrics
+from backend import download_queue, metrics
 
 from backend.web_app import base as _base
 from backend.web_app.base import (
@@ -312,7 +312,13 @@ class WebApp(
             return max(0, (d.get("total_bytes", 0) or 0) - (d.get("downloaded_bytes", 0) or 0))
 
         running = [d for d in all_downloads if d.get("status") == "downloading"]
-        waiting = [d for d in all_downloads if d.get("status") == "waiting"]
+        # One put off to a set time is counted apart: it isn't part of what is
+        # being worked through, so neither the total nor the ETA includes it.
+        now = download_queue._utcnow()
+        waiting, scheduled = [], []
+        for d in all_downloads:
+            if d.get("status") == "waiting":
+                (scheduled if download_queue.is_scheduled(d, now) else waiting).append(d)
         running_bytes = sum(left(d) for d in running)
         waiting_bytes = sum(left(d) for d in waiting)
         remaining_bytes = running_bytes + waiting_bytes
@@ -335,6 +341,10 @@ class WebApp(
             "running_count": len(running),
             "waiting_count": len(waiting),
             "unsized_count": unsized_count,
+            "scheduled_bytes": sum(left(d) for d in scheduled),
+            "scheduled_count": len(scheduled),
+            "scheduled_unsized": sum(1 for d in scheduled if not (d.get("total_bytes") or 0)),
+            "next_start_at": min((d["start_at"] for d in scheduled), default=None),
             "eta_seconds": eta_seconds,
             "downloaded_count": downloaded_count,
             "total_count": total_count,

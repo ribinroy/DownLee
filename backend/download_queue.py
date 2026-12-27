@@ -31,10 +31,16 @@ also clears its position (``_apply_download_update`` in the database layer).
   that doesn't fit is skipped like one whose source is full, and running ones
   go back to waiting when their disk drops below its minimum. The disks are
   looked at before the lock is taken (``_look``); under it is only arithmetic.
+- **"Download later"** is a waiting row with a ``start_at`` (UTC) still ahead.
+  It is out of the line until then: nothing starts it, no newcomer waits behind
+  it, no reorder moves it. When its time comes - or came while the server was
+  down - the runner clears ``start_at`` and puts it at the back of the line, as
+  if it had been added at that moment, and it takes its turn like any other.
 """
 import json
 import logging
 import threading
+from datetime import datetime, timedelta, timezone
 
 from backend import disk_guard
 from backend.database import get_db
@@ -46,6 +52,10 @@ SOURCES = ('telegram', 'ytdlp', 'vps')
 DEFAULT_LIMITS = {'global': 3, 'telegram': None, 'ytdlp': None, 'vps': None}
 MAX_LIMIT = 20
 TICK_SECONDS = 3
+# A time this far gone is "now" (the minute picked ran out while the dialog was
+# open); further back is a mistake worth saying.
+PAST_GRACE = timedelta(minutes=2)
+MAX_AHEAD = timedelta(days=366)
 
 _lock = threading.RLock()
 _wake = threading.Event()
@@ -91,6 +101,93 @@ def set_limits(changes):
     kick()  # a raised limit frees slots right now
     _notify()
     return limits
+
+
+# --- download later ----------------------------------------------------------
+
+def _utcnow():
+    """Naive UTC like the columns; separate so the tests can move the clock."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def parse_start_at(value):
+    """A start time from a request -> naive UTC, or None for "no set time" (also
+    when it has only just passed). It must say its offset: the browser's local
+    time and the server's need not be the same. Raises ValueError."""
+    if value in (None, ''):
+        return None
+    try:
+        when = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if when.tzinfo is None:
+            raise ValueError
+        when = when.astimezone(timezone.utc).replace(tzinfo=None, microsecond=0)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        raise ValueError('start_at must be an ISO time with its UTC offset') from None
+    now = _utcnow()
+    if when <= now - PAST_GRACE:
+        raise ValueError('That start time has already passed')
+    if when > now + MAX_AHEAD:
+        raise ValueError('The start time can be at most a year ahead')
+    return when if when > now else None
+
+
+def is_scheduled(download, now=None):
+    """Whether its start time is still ahead (whatever its status)."""
+    start_at = download.get('start_at')
+    if not start_at:
+        return False
+    return datetime.fromisoformat(start_at.rstrip('Z')) > (now or _utcnow())
+
+
+def _in_line():
+    """The waiting downloads whose time has come, in start order."""
+    now = _utcnow()
+    return [d for d in get_db().get_waiting_downloads() if not is_scheduled(d, now)]
+
+
+def _joined(download):
+    """A scheduled download is starting or joining the line: do what a new
+    download does on arrival (its theme song), held back until now."""
+    if download.get('start_at'):
+        from backend.movie_folders import download_event
+        download_event(download['message_id'], 'start')
+
+
+def _release_due():
+    """Put the scheduled downloads whose time has come at the back of the line,
+    earliest first. Called under the lock; returns them."""
+    db = get_db()
+    now = _utcnow()
+    due = sorted((d for d in db.get_waiting_downloads()
+                  if d.get('start_at') and not is_scheduled(d, now)), key=lambda d: d['start_at'])
+    for download in due:
+        db.update_download_by_message_id(
+            download['message_id'], start_at=None, queue_position=db.next_queue_position())
+    return due
+
+
+def set_start_at(message_id, when):
+    """Set or change when a waiting download starts; None takes the time off,
+    and it joins the back of the line. Returns (ok, error)."""
+    db = get_db()
+    with _lock:
+        download = db.get_download_by_message_id(message_id)
+        if not download or download.get('deleted_at'):
+            return False, 'Download not found'
+        if download.get('status') != 'waiting':
+            return False, f"It is {download.get('status')}, not waiting"
+        if when:
+            db.update_download_by_message_id(message_id, start_at=when)
+            disk_guard.set_reason(message_id, None)  # looked at again when it's due
+        elif download.get('start_at'):
+            db.update_download_by_message_id(
+                message_id, start_at=None, queue_position=db.next_queue_position())
+    if not when:
+        _joined(download)
+    kick()
+    _emit_stats()
+    _notify()
+    return True, None
 
 
 # --- state -------------------------------------------------------------------
@@ -164,6 +261,9 @@ def snapshot():
     if web:
         waiting = web._annotate_downloads(waiting) if waiting else waiting
         running = web._annotate_downloads(running) if running else running
+    now = _utcnow()
+    scheduled = sorted((d for d in waiting if is_scheduled(d, now)), key=lambda d: d['start_at'])
+    waiting = [d for d in waiting if not is_scheduled(d, now)]
     for d in waiting:
         d['hold'] = disk_guard.reason_for(d['message_id'])
     return {
@@ -172,6 +272,8 @@ def snapshot():
         'active': active_counts(),
         'running': running,
         'waiting': waiting,
+        # "Download later", next to start first - not in the line yet
+        'scheduled': scheduled,
         # What "resume all" would bring back
         'resumable': len(_resumable()),
     }
@@ -179,7 +281,7 @@ def snapshot():
 
 # --- admission ---------------------------------------------------------------
 
-def admit(source, create, target=None):
+def admit(source, create, target=None, start_at=None):
     """Create a new download either running or queued.
 
     `create(status, queue_position)` makes the record and returns it; it runs
@@ -187,9 +289,16 @@ def admit(source, create, target=None):
     `target` describes the download before it exists - message_id, file,
     downloaded_from, url, dest_base, subfolder, total_bytes - so its disk can
     be checked too.
+    With `start_at` (which `create` stores) it only waits: no slot, and no look
+    at its disk until its time comes.
     Returns (download, started): when `started` is False the caller must not
     start the transfer - the runner will, through resume, when it's this
     download's turn."""
+    if start_at:
+        with _lock:
+            download = create('waiting', get_db().next_queue_position())
+        _notify()
+        return download, False
     view = _look(*([target] if target else []))
     with _lock:
         limits = get_limits()
@@ -200,7 +309,7 @@ def admit(source, create, target=None):
         waiting_fits = any(
             _has_room(source_of(w), counts, limits) and _source_ready(source_of(w))
             and not ledger.refusal(w)
-            for w in get_db().get_waiting_downloads())
+            for w in _in_line())
         if target:
             disk_guard.remember(view, target)
         if _has_room(source, counts, limits) and not waiting_fits and not hold:
@@ -215,12 +324,23 @@ def admit(source, create, target=None):
     return download, False
 
 
-def admit_existing(download):
+def admit_existing(download, keep_schedule=False):
     """For a retry/resume of an existing record: 'start' if it may run now
     (its row is already marked downloading, so the slot is held), otherwise
-    'queued' (the row is now waiting at the back of the line)."""
+    'queued' (the row is now waiting at the back of the line).
+
+    Asking for one download means now, so a start time it still had is dropped -
+    unless `keep_schedule`, for a change that isn't about when it runs."""
     db = get_db()
     message_id = download.get('message_id')
+    if keep_schedule and is_scheduled(download):
+        db.update_download_by_message_id(
+            message_id, status='waiting', speed=0, error=None,
+            queue_position=db.next_queue_position())
+        _emit_status(message_id, 'waiting')
+        _notify()
+        return 'queued'
+    _joined(download)
     view = _look(download)
     with _lock:
         source = source_of(download)
@@ -232,7 +352,7 @@ def admit_existing(download):
                 queue_position=db.next_queue_position())
             return 'start'
         db.update_download_by_message_id(
-            message_id, status='waiting', speed=0, error=None,
+            message_id, status='waiting', speed=0, error=None, start_at=None,
             queue_position=db.next_queue_position())
         disk_guard.set_reason(message_id, hold)
     _emit_status(message_id, 'waiting')
@@ -276,7 +396,10 @@ def _run_set(rows, limits, view):
     counts['total'] = 0
     chosen = set()
     ledger = disk_guard.Ledger(view)
+    now = _utcnow()
     for row in rows:
+        if row['status'] == 'waiting' and is_scheduled(row, now):
+            continue  # not in the line yet: it can't take anyone's slot
         source = source_of(row)
         running = row['status'] == 'downloading'
         hold = ledger.refusal(row)
@@ -321,7 +444,8 @@ def reorder(ordered_message_ids, requeue_one=None):
 
 
 def start_now(message_id):
-    """Start one waiting download immediately, past the limits - but not past
+    """Start one waiting download immediately, past the limits and ahead of a
+    set start time - but not past
     the disk guard: with its disk below the minimum it would be sent straight
     back, so it is refused with the reason. Returns (ok, error)."""
     db = get_db()
@@ -338,6 +462,7 @@ def start_now(message_id):
         if hold:
             return False, hold['message']
         _claim(download)
+    _joined(download)
     _start(download)
     return True, None
 
@@ -381,7 +506,8 @@ def resume_all():
     """Queue every stopped/paused download, oldest first; the runner then
     starts as many as the limits allow. Going through the queue rather than
     resuming them directly is the point - "resume all" on twenty downloads
-    must not start twenty at once. Returns how many were queued."""
+    must not start twenty at once. One that was scheduled when it was stopped is
+    scheduled again if that time is still ahead. Returns how many were queued."""
     db = get_db()
     with _lock:
         rows = _resumable()
@@ -390,11 +516,11 @@ def resume_all():
             # A paused VPS folder pull is paused because all its files are -
             # resuming everything means them too, or it would start and
             # stop again at once.
-            extra = {}
+            extra = {} if is_scheduled(download) else {'start_at': None}
             if download.get('downloaded_from') == 'vps' and download.get('status') == 'paused':
                 # Skipped files stay skipped - only the pauses are undone
                 kept = {p: v for p, v in (download.get('file_status') or {}).items() if v != 'paused'}
-                extra = {'file_status': json.dumps(kept, sort_keys=True) if kept else None}
+                extra['file_status'] = json.dumps(kept, sort_keys=True) if kept else None
             db.update_download_by_message_id(
                 download['message_id'], status='waiting', speed=0, error=None,
                 queue_position=position + offset, **extra)
@@ -446,11 +572,11 @@ def pump(view=None):
     view = view or _look()
     started, reasons = [], {}
     with _lock:
+        due = _release_due()
         limits = get_limits()
         counts = active_counts()
         ledger = _ledger(view)
-        waiting = get_db().get_waiting_downloads()
-        for download in waiting:
+        for download in _in_line():
             hold = ledger.refusal(download)
             if hold:
                 if hold['kind'] != 'unseen':
@@ -467,11 +593,15 @@ def pump(view=None):
         queued = {d['message_id'] for d in get_db().get_queue_order()}
         changed = disk_guard.set_reasons(reasons, queued)
         events = disk_guard.transitions(view)
+    for download in due:
+        _joined(download)
     for download in started:
         _start(download)
     for event in events:
         _emit('disk:hold', event)
-    if started or changed:
+    if due:
+        _emit_stats()  # from scheduled to waiting
+    if started or changed or due:
         _notify()
     return len(started)
 
@@ -559,6 +689,16 @@ def _emit_status(message_id, status):
         try:
             web.emit_status(message_id, status)
         except Exception:  # noqa: BLE001 - a dropped event is resynced on reconnect
+            pass
+
+
+def _emit_stats():
+    from backend.web_app import get_web_app
+    web = get_web_app()
+    if web:
+        try:
+            web.emit_stats()
+        except Exception:  # noqa: BLE001 - the next event carries fresh ones
             pass
 
 

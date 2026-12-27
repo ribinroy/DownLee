@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock } from 'lucide-react';
+import { CalendarClock, Clock } from 'lucide-react';
 import type { Stats } from '../types';
 import { useDiskGuard } from '../hooks/useDiskGuard';
 import { diskForecast } from '../utils/diskGuard';
 import { formatBytes } from '../utils/format';
-import { toDownloadBytes, toDownloadDetail } from '../utils/queueStats';
+import { scheduledDetail, toDownloadBytes, toDownloadDetail } from '../utils/queueStats';
 
 /** The header's "to download" figure. Hover, tap or focus + Enter opens what it
  *  is made of and what it does to each disk: free now -> free once the whole
@@ -12,6 +12,7 @@ import { toDownloadBytes, toDownloadDetail } from '../utils/queueStats';
 export function ToDownloadPill({ stats, showSecured }: { stats: Stats; showSecured: boolean }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const later = scheduledDetail(stats);
 
   // A tap has no "leave": anywhere else closes it
   useEffect(() => {
@@ -38,15 +39,22 @@ export function ToDownloadPill({ stats, showSecured }: { stats: Stats; showSecur
       <button
         type="button"
         aria-expanded={open}
-        aria-label={`To download: ${formatBytes(toDownloadBytes(stats))}. Show disk space`}
+        aria-label={`To download: ${formatBytes(toDownloadBytes(stats))}. ${later ? `${later}. ` : ''}Show disk space`}
         // A mouse already opened it by hovering; its click must not close it
         onClick={e => { if ((e.nativeEvent as PointerEvent).pointerType !== 'mouse') setOpen(o => !o); }}
-        className="flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 bg-slate-700/50 rounded-lg cursor-default sm:min-w-[100px]"
+        className="relative flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 bg-slate-700/50 rounded-lg cursor-default sm:min-w-[100px]"
       >
         <Clock className="hidden sm:block w-4 h-4 text-yellow-400" />
         <span className="text-xs sm:text-sm text-yellow-400 tabular-nums">
           {formatBytes(toDownloadBytes(stats))}{stats.unsized_count ? '+' : ''}
         </span>
+        {/* Put off to a set time: not in the figure, so say they are there. On
+            a phone a corner badge - the header has no width to spare */}
+        {!!stats.scheduled_count && (
+          <span className="absolute -top-1.5 -right-1.5 sm:static flex items-center gap-0.5 rounded-full px-1 sm:p-0 bg-slate-900 sm:bg-transparent border border-violet-400/60 sm:border-0 text-[10px] sm:text-xs text-violet-300 tabular-nums">
+            <CalendarClock className="w-2.5 h-2.5 sm:w-3.5 sm:h-3.5" />{stats.scheduled_count}
+          </span>
+        )}
       </button>
       {open && (
         // The padding bridges the gap, so the mouse can move onto the panel
@@ -55,6 +63,7 @@ export function ToDownloadPill({ stats, showSecured }: { stats: Stats; showSecur
             {toDownloadDetail(stats).map((line, i) => (
               <div key={line} className={i ? 'text-slate-400' : 'font-medium'}>{line}</div>
             ))}
+            {later && <div className="text-slate-500">The space below counts those too</div>}
             <DiskList showSecured={showSecured} />
           </div>
         </div>

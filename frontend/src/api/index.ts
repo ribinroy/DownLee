@@ -410,6 +410,10 @@ export const reorderQueue = (messageIds: string[]) =>
 export const startQueuedNow = (messageId: string) =>
   queueRequest('/start-now', jsonInit('POST', { message_id: messageId }));
 
+/** When a waiting download starts (ISO, UTC); null for its normal turn. */
+export const setStartAt = (messageId: string, startAt: string | null) =>
+  queueRequest('/start-at', jsonInit('PUT', { message_id: messageId, start_at: startAt }));
+
 /** Stop every running and waiting download. */
 export const stopAllDownloads = () =>
   queueRequest('/stop-all', { method: 'POST' }) as Promise<StopAllResult>;
@@ -553,6 +557,8 @@ export interface DownloadOptions {
   ext?: string;
   filesize?: number;
   resolution?: string;
+  /** Start then instead of now (ISO, UTC). */
+  start_at?: string;
 }
 
 export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string }> {

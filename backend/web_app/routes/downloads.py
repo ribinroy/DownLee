@@ -3,7 +3,7 @@ import json
 import asyncio
 import posixpath
 import jwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from flask import jsonify, request, send_from_directory, Response
 from backend.config import JWT_SECRET
@@ -106,12 +106,13 @@ class DownloadRoutesMixin:
         self.emit_status(message_id, status)
         return None
 
-    def _restart_vps_pull(self, download):
+    def _restart_vps_pull(self, download, keep_schedule=False):
         """Start a stopped/paused VPS pull again through the queue - the
-        retry button's path. -> (started|waiting, None) or (None, error)"""
+        retry button's path (`keep_schedule`: not before a start time it still
+        has). -> (started|waiting, None) or (None, error)"""
         from backend.resume import resume_download
         previous = download["status"]
-        if download_queue.admit_existing(download) == 'queued':
+        if download_queue.admit_existing(download, keep_schedule) == 'queued':
             return "waiting", None
         if resume_download(download):
             return "started", None
@@ -206,7 +207,8 @@ class DownloadRoutesMixin:
             if result["running"]:
                 pass  # the transfer applies it live and settles its own status
             elif file_state is None and status in ("failed", "stopped", "paused", "done"):
-                restarted, error = self._restart_vps_pull(db.get_download_by_id(download_id))
+                restarted, error = self._restart_vps_pull(
+                    db.get_download_by_id(download_id), keep_schedule=True)
                 if error:
                     return jsonify({"error": error, "file_status": result["file_status"]}), 500
                 status = "waiting" if restarted == "waiting" else "downloading"
@@ -471,6 +473,30 @@ class DownloadRoutesMixin:
             ok, error = download_queue.start_now(str(message_id))
             if not ok:
                 return jsonify({"error": error}), 400
+            return jsonify(download_queue.snapshot())
+
+        @self.app.route("/api/queue/start-at", methods=["PUT"])
+        @token_required
+        def api_queue_start_at():
+            """Body: {message_id, start_at} - when a waiting download starts: an
+            ISO time with its offset, or null for its normal turn."""
+            data = request.json or {}
+            message_id = data.get("message_id")
+            if not message_id or "start_at" not in data:
+                return jsonify({"error": "message_id and start_at are required"}), 400
+            try:
+                when = download_queue.parse_start_at(data["start_at"])
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            ok, error = download_queue.set_start_at(str(message_id), when)
+            if not ok:
+                return jsonify({"error": error}), 400
+            tg = self.telegram_downloader
+            if '-' not in str(message_id) and tg and tg.loop:
+                # The reply in the chat says "waiting"; say until when
+                until = f" until {when.replace(tzinfo=timezone.utc).astimezone():%d %b %H:%M}" if when else ""
+                asyncio.run_coroutine_threadsafe(
+                    tg.update_status_message(int(message_id), f"Waiting{until}"), tg.loop)
             return jsonify(download_queue.snapshot())
 
         @self.app.route("/api/queue/stop-all", methods=["POST"])

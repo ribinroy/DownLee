@@ -3,6 +3,7 @@ import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
 import { deferred } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import { AddUrlModal } from './AddUrlModal';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 
@@ -135,16 +136,47 @@ describe('AddUrlModal - URL check and download', () => {
     await waitFor(() => expect(api.downloadUrl).toHaveBeenCalledWith(expect.objectContaining({ format_id: 'best', title: 'A video', filesize: 3 * 1024 ** 2 })));
   });
 
-  it('a download failure is left to the list - nothing is shown here', async () => {
+  it('schedules for a quick choice, or a time that is still ahead', async () => {
+    vi.mocked(api.checkUrl).mockResolvedValue(checkResult());
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: null } as never);
+    renderModal();
+    expect(screen.queryByRole('group', { name: 'Start at' })).toBeNull();
+    typeUrl('https://vimeo.com/1');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    await screen.findByText('URL supported');
+    fireEvent.click(screen.getByRole('button', { name: 'Other…' }));
+    const field = screen.getByLabelText('Start date and time');
+    fireEvent.change(field, { target: { value: '2020-01-01T10:00' } });
+    expect(screen.getByRole('button', { name: /Schedule/ })).toBeDisabled();
+    fireEvent.keyDown(screen.getByPlaceholderText('A video'), { key: 'Enter' });   // no way round it
+    expect(api.downloadUrl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'In 1 hour' }));
+    fireEvent.click(screen.getByRole('button', { name: /Schedule/ }));
+    await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+    const sent = vi.mocked(api.downloadUrl).mock.calls[0][0].start_at!;
+    expect(sent).toMatch(/Z$/);
+    expect(Math.abs(Date.parse(sent) - Date.now() - 3600_000)).toBeLessThan(5000);
+  });
+
+  it('a magnet has no start time', () => {
+    renderModal();
+    typeUrl('magnet:?xt=urn:btih:abc');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    expect(screen.queryByRole('group', { name: 'Start at' })).toBeNull();
+  });
+
+  it('a refused or failed add is toasted - the dialog is gone and the list has no row for it', async () => {
+    const captured = captureToasts();
     vi.mocked(api.checkUrl).mockResolvedValue(checkResult({ formats: [] }));
-    vi.mocked(api.downloadUrl).mockRejectedValue(new Error('nope'));
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: 'nope' });
     const { onClose } = renderModal();
     typeUrl('https://vimeo.com/1');
     fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
     await screen.findByText('URL supported');
     expect(screen.queryByText('Quality:')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Download/ }));
-    await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+    await waitFor(() => expect(captured.toasts[0]).toMatchObject({ type: 'error', message: 'nope' }));
+    captured.stop();
     expect(onClose).toHaveBeenCalled();
   });
 

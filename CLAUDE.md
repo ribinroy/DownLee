@@ -147,6 +147,7 @@ Main Thread
 |        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
 |        |- SpeedLimitSettings.tsx  # Settings → Speed limits: limit in force, overall limit, schedule rules
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
+|        |- StartAtModal.tsx        # Set / change / clear a waiting download's start time (StartAtPicker: the choices, shared with the add dialog)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
 |        |- RenameDownloadModal.tsx  # Rename a finished download (stem only; what goes along; why not)
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
@@ -179,6 +180,7 @@ Main Thread
 - `file_status` (JSON object `{path: 'paused'|'skipped'}` - per-file decisions in a VPS folder pull, paths relative to the pull's top folder; a file with no entry is fetched normally, and every run - resume, retry, queue start - honours it. Replaced the older `paused_files` list column; `_run_migrations()` copies those lists across as `{path: 'paused'}`, and the old column is left unused)
 - `vr_projection` (a manual VR projection pick from the web player - 'flat', '180-sbs', '360-mono', ... - shared with the headset feed; NULL = guess from the filename)
 - `subfolder` (the folder of its own a movie was written into - `ABC` for `<dest>/ABC/ABC.mp4` - when its destination has movie folders on; decided when the record is created so a resume lands in the same place; NULL = straight in the destination. `candidate_file_paths()` / `find_file()` look there first, flat as a fallback. See *Movie folders*)
+- `start_at` ("download later": UTC, not before then; see *Download later*), `format_height` (height of the picked yt-dlp format, for when `format_id` is gone by the time it starts)
 - `queue_position` (rank in the download queue while `waiting` *or* `downloading` - running ones keep a rank so a reorder can put a waiting one ahead of them; cleared when it leaves both), `format_id` (the yt-dlp format picked, so a queued or resumed download fetches that quality)
 - `created_at`, `updated_at`
 
@@ -248,7 +250,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 
 ### Downloads
 - `GET /api/downloads` - List (search, filter, sort, paginate, `include_hidden`); each item is annotated with computed `hidden` + `dest_folder`. `filter=on_disk` keeps finished downloads whose file/folder is still on disk - checked live (`local_copy_exists`), correcting `file_deleted` on rows that disagree; the downloads page's "On disk" select, and the realtime `download:new` patch skips that list
-- `GET /api/stats` - Aggregate statistics. Queue figures: `running_bytes` (left on running), `waiting_bytes`, `remaining_bytes` (both), `running_count`/`waiting_count`, `unsized_count` (running/waiting rows with no `total_bytes` yet - not in the totals) and `eta_seconds` = `remaining_bytes` over the running speed, so the ETA includes the waiting line. The header's yellow pill shows `remaining_bytes` ("+" when `unsized_count`), its panel split by `utils/queueStats.ts` (`components/ToDownloadPill.tsx`: hover or tap also shows every disk's free space now and once the whole queue is done - `diskForecast()` over the disk guard's `queue_bytes`, read only while open; secured downloads count, secured-only disks aren't listed). A VPS pull admitted as `waiting` with no size (a folder) is measured in the background with `du -sb` (`VpsDownloader._measure_waiting()`), written only while it is still waiting and unsized, so the transfer's own plan is never overwritten
+- `GET /api/stats` - Aggregate statistics. Queue figures: `running_bytes` (left on running), `waiting_bytes`, `remaining_bytes` (both), `running_count`/`waiting_count`, `unsized_count` (running/waiting rows with no `total_bytes` yet - not in the totals) and `eta_seconds` = `remaining_bytes` over the running speed, so the ETA includes the waiting line. Scheduled downloads are in none of these: `scheduled_bytes`/`scheduled_count`/`scheduled_unsized`/`next_start_at`. The header's yellow pill shows `remaining_bytes` ("+" when `unsized_count`), its panel split by `utils/queueStats.ts` (`components/ToDownloadPill.tsx`: hover or tap also shows every disk's free space now and once the whole queue is done - `diskForecast()` over the disk guard's `queue_bytes`, read only while open; secured downloads count, secured-only disks aren't listed). A VPS pull admitted as `waiting` with no size (a folder) is measured in the background with `du -sb` (`VpsDownloader._measure_waiting()`), written only while it is still waiting and unsized, so the transfer's own plan is never overwritten
 - `GET /api/authors` - Distinct author list
 - `GET /api/analytics` - Time-series & breakdown analytics
 - `GET /api/downloads/<id>/files` - The files inside a VPS pull and how far each is locally: `{source: live|vps|local, is_dir, error, files: [{path, size, local_size, state: done|downloading|partial|pending|on_disk}]}` (`VpsDownloader.file_listing()`). A running transfer answers from its own plan (`self.plans`, which knows the file being written); otherwise the plan is rebuilt over the pooled SFTP session; with the VPS unreachable only the local side is listed (`on_disk`). `_plan()` is shared with the transfer itself, so the view and the pull can't disagree about where a file lands. **Rename rules apply differently per pull** - a single-file pull renames the file, a folder pull only its top folder - so a file pulled on its own first sits under its renamed name (`ep 01.mkv`) while the folder pull looks for `ep.01.mkv`. `existing_variant()` (`web_app/helpers.py`) resolves that: for a folder pull's files (and the torrent details' on-disk check) a missing path falls back to the renamed name if that exists, so the copy already there counts as done - or is resumed - instead of being fetched again beside it. UI: a "N files" link on a VPS row with `file_count > 1` opens `TransferFilesModal` (unfinished files first, filter box past 8, polled every 3s while downloading); `download:files` `{message_id, file_count}` tells the list as soon as a pull has counted its files
@@ -260,10 +262,11 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/delete` - Soft delete
 
 ### Download Queue
-- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, resumable}` (rows carry `hidden`, waiting ones also `hold` - `{kind: low|size, disk, message, ...}` or null, see *Low-disk protection*; `resumable` = stopped + paused)
+- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, scheduled, resumable}` (`scheduled` = put off to a `start_at` still ahead, next first, not in `waiting`; rows carry `hidden`, waiting ones also `hold` - `{kind: low|size, disk, message, ...}` or null, see *Low-disk protection*; `resumable` = stopped + paused)
 - `PUT /api/queue/limits` - any of `{global, telegram, ytdlp, vps}`; a per-source `null` removes that cap
 - `POST /api/queue/reorder` - `{message_ids}` over running + waiting, first to run first -> `{requeued, errors, ...queue}`
 - `POST /api/queue/start-now` - `{message_id}`, past the limits but not past the disk guard (400 with the reason)
+- `PUT /api/queue/start-at` - `{message_id, start_at: ISO with offset | null}` for a waiting download -> the queue (400 with the reason: passed, over a year ahead, no offset, not waiting)
 - `POST /api/queue/stop-all` - stop every running and waiting download -> `{stopped, errors, ...queue}`
 - `POST /api/queue/resume-all` - queue every stopped/paused one again (not failed) -> `{queued, ...queue}`
 
@@ -274,7 +277,7 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 
 ### URL Downloads (yt-dlp)
 - `POST /api/url/check` - Check URL & get available formats
-- `POST /api/url/download` - Start download with format selection
+- `POST /api/url/download` - Start download with format selection; optional `start_at` (ISO with offset) schedules it instead
 - `POST /api/jobs/ytdlp-version` / `POST /api/jobs/ytdlp-upgrade`
 
 ### Per-Source Specs (Mappings)
@@ -691,6 +694,43 @@ owns all of it.
   drags, so a phone can still scroll), ⚡ to start now, ✕ to leave the queue. Secured sources' rows are counted, not named, unless secured items are
   shown. List rows show "Waiting · #n", read live from the queue query
   (`useQueuePlace`).
+
+### Download later
+
+A `waiting` download with a `start_at` still ahead (`is_scheduled()`). Set in
+the add dialog (yt-dlp URLs) or on any waiting row - Telegram and VPS included;
+not for torrents, which don't run here.
+
+- **Out of the line until its time**: `pump()`, `admit()` and `_run_set()` skip
+  it, so it blocks nobody, takes nobody's slot in a reorder and isn't looked at
+  by the disk guard. `admit(..., start_at=)` creates it without giving it a slot.
+- **At its time it joins the back of the line** as if added at that moment:
+  `_release_due()` (first thing in every `pump()`) clears `start_at` and ranks it
+  last, the earliest time first. Limits and the disk guard then apply as usual.
+  There is no timer - a time that passed while the server was down is released on
+  the first tick after startup.
+- **What uses the time up**: starting, finishing or failing
+  (`SCHEDULED_STATUSES` in `_apply_download_update()`), Start now, clearing it
+  (back of the line), and Retry/Resume of that one download - asking for it means
+  now. **A stop or pause keeps it**, so Resume all after Stop all schedules it
+  again (or just queues it, if the time has passed); pausing/skipping files of a
+  VPS pull doesn't touch it either (`admit_existing(keep_schedule=True)`).
+  Start now refused by the disk guard leaves it scheduled.
+- **Times**: stored in UTC; the API takes ISO with an offset only, refuses the
+  past (2 minutes' grace, which means now) and more than a year ahead. The browser
+  picks and shows its own local time (`utils/startAt.ts`): "02:00" today/tonight,
+  "Tue 14:00" within a week, never "tomorrow" (a page stays open past midnight).
+- **yt-dlp reads the page again when it starts**, so expired media links don't
+  matter. If the picked `format_id` is gone, `format_selector()` takes the best
+  quality up to `format_height` before falling back to the best there is. A
+  directly pasted file link that expires does fail, with a retry button.
+- The theme song waits too (`_joined()` sends the `start` event). The reply to a
+  Telegram download reads "Waiting until ..." in the server's time zone.
+- UI: violet everywhere. Row: "Starts 02:00" + a clock button; queue modal: its
+  own section, and a badge on the floating button; header: a count beside the "to
+  download" figure (a corner badge on a phone - the header has no spare width),
+  whose panel names the size and the next start. The per-disk forecast there does
+  count scheduled downloads. No event of its own: `queue:changed` + `stats`.
 
 ## Download Speed Limits
 
