@@ -12,7 +12,7 @@ vi.mock('./Layout', () => ({ useLayoutContext: () => layout }));
 const GB = 1024 ** 3;
 const disk = (over: Partial<api.GuardedDisk> = {}): api.GuardedDisk => ({
   path: '/mnt/a', readable: true, total: 100 * GB, free: 50 * GB, sources: ['telegram'], override: null,
-  min_free: 10 * GB, resume_at: 11 * GB, low: false, running: 0, to_come: 0, holding: 0, ...over,
+  min_free: 10 * GB, resume_at: 11 * GB, low: false, running: 0, to_come: 0, holding: 0, queue_bytes: 0, queue_unsized: 0, ...over,
 });
 const state = (over: Partial<api.DiskGuardState> = {}): api.DiskGuardState => ({
   enabled: true, min_free: 10 * GB, default_min_free: 10 * GB, disks: [disk()], ...over,

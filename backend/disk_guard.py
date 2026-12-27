@@ -272,11 +272,12 @@ class Survey:
         return bool(place and self.disks.get(place[0], {}).get('low'))
 
 
-def survey(rows):
+def survey(rows, always=False):
     """Look at the disks `rows` are written to. Touches disks: never call it
-    with the queue lock held."""
+    with the queue lock held. `always`: also with the protection off (to report
+    the figures, not to decide with them)."""
     settings = get_settings()
-    view = Survey(enabled=bool(settings['enabled']))
+    view = Survey(enabled=always or bool(settings['enabled']))
     if not view.enabled:
         return view
     for (folder, fallback), group in _destinations(rows).items():
@@ -418,12 +419,15 @@ def holding_counts():
     return counts
 
 
-def status(destinations, queued):
+def status(destinations, queued, everything=None):
     """The Storage tab: every destination disk with its space, minimum and what
     it is holding. `destinations`: [{path, sources}]; `queued`: running and
-    waiting downloads."""
+    waiting downloads. `queue_bytes`/`queue_unsized` say what the whole queue
+    still brings each listed disk; they count `everything` - secured downloads
+    fill a disk too, and the header's total includes them."""
     settings = get_settings()
-    view = survey(queued)
+    everything = queued if everything is None else everything
+    view = survey(everything, always=True)
     held = holding_counts()
     disks = {}
 
@@ -431,7 +435,8 @@ def status(destinations, queued):
         return disks.setdefault(disk, {
             'path': disk, 'readable': True, 'total': None, 'free': None, 'sources': [],
             'override': settings['disks'].get(disk), 'min_free': min_free_for(disk, settings),
-            'resume_at': None, 'low': False, 'running': 0, 'to_come': 0, 'holding': 0, **values})
+            'resume_at': None, 'low': False, 'running': 0, 'to_come': 0, 'holding': 0,
+            'queue_bytes': 0, 'queue_unsized': 0, **values})
 
     places = [(d['path'], d['sources']) for d in destinations]
     places += [(folder, []) for folder, _fallback in _destinations(queued)]
@@ -451,10 +456,17 @@ def status(destinations, queued):
         d['low'] = settings['enabled'] and _is_low(d['path'], d['free'], minimum)
         d['holding'] = held.get(d['path'], 0) if settings['enabled'] else 0
     for row in queued:
-        place = view.place(row) if view.enabled else None
+        place = view.place(row)
         if place and place[0] in disks and row.get('status') == 'downloading':
             disks[place[0]]['running'] += 1
             disks[place[0]]['to_come'] += place[1]
+    for row in everything:
+        place = view.place(row)
+        if place and place[0] in disks:
+            if (row.get('total_bytes') or 0) > 0:
+                disks[place[0]]['queue_bytes'] += place[1]
+            else:
+                disks[place[0]]['queue_unsized'] += 1
     return {'enabled': settings['enabled'], 'min_free': settings['min_free'],
             'default_min_free': DEFAULT_MIN_FREE,
             'disks': sorted(disks.values(), key=lambda d: d['path'])}

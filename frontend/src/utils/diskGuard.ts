@@ -41,3 +41,29 @@ export function diskHoldToast(event: DiskHoldEvent): Omit<ToastData, 'id'> {
       message: `${event.disk}: ${free}. ${event.count} download${event.count === 1 ? ' waits' : 's wait'}.`,
     };
 }
+
+export interface DiskForecast {
+  total: number;
+  free: number;
+  /** Free space once everything queued is done; negative = it doesn't fit. */
+  after: number;
+  unsized: number;
+  usedPct: number;
+  queuePct: number;
+  /** `tight`: fits, but eats into the minimum kept free. */
+  tone: 'ok' | 'tight' | 'full';
+}
+
+/** What the queue does to a disk (the header's "to download" panel). */
+export function diskForecast(disk: GuardedDisk): DiskForecast {
+  const total = disk.total ?? 0;
+  const free = disk.free ?? 0;
+  const after = free - disk.queue_bytes;
+  const pct = (bytes: number) => (total > 0 ? Math.min(100, Math.max(0, (bytes / total) * 100)) : 0);
+  const usedPct = pct(total - free);
+  return {
+    total, free, after, unsized: disk.queue_unsized, usedPct,
+    queuePct: Math.min(100 - usedPct, pct(disk.queue_bytes)),
+    tone: after < 0 ? 'full' : after < disk.min_free ? 'tight' : 'ok',
+  };
+}

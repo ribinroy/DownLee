@@ -24,6 +24,10 @@ export interface GuardedDisk {
   to_come: number;
   /** Waiting downloads held back for this disk's sake. */
   holding: number;
+  /** Known bytes the whole queue, running and waiting, still brings here. */
+  queue_bytes: number;
+  /** Queued downloads whose size isn't known yet, so not in `queue_bytes`. */
+  queue_unsized: number;
 }
 
 export interface DiskGuardState {

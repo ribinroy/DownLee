@@ -469,6 +469,23 @@ def test_the_storage_route_shows_each_disk(client, auth, db, disks, started):
     assert disks.b in {d['path'] for d in body['disks']}
 
 
+def test_the_whole_queue_is_forecast_per_disk(client, auth, db, disks, started):
+    db.add_download_type_map('telegram', folder=disks.a)
+    db.add_download_type_map('secret', folder=disks.a, is_secured=True)
+    add(db, 'run', disks.a, 20 * GB)
+    db.update_download_by_message_id('id-run', downloaded_bytes=5 * GB)
+    add(db, 'wait', disks.a, 30 * GB)
+    add(db, 'unsized', disks.a, 0)
+    db.update_download_by_message_id('id-wait', status='waiting')
+    db.update_download_by_message_id('id-unsized', status='waiting')
+    for enabled in (True, False):       # the figures don't need the protection
+        dg.save_settings({'enabled': enabled})
+        body = client.get('/api/settings/disk-guard', headers=auth).get_json()
+        a = next(d for d in body['disks'] if d['path'] == disks.a)
+        assert (a['queue_bytes'], a['queue_unsized']) == (45 * GB, 1)
+        assert (a['running'], a['to_come']) == (1, 15 * GB)
+
+
 # --- telling people ----------------------------------------------------------
 
 def hold_events(events):

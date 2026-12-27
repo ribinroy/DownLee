@@ -17,10 +17,9 @@ class DiskGuardRoutesMixin:
             include_hidden = request.args.get('include_hidden') in ('1', 'true')
             destinations = [{'path': str(DOWNLOAD_DIR), 'sources': ['Downloads']},
                             *configured_destinations(include_hidden)]
-            queued = self._annotate_downloads(get_db().get_queue_order())
-            if not include_hidden:
-                queued = [d for d in queued if not d.get('hidden')]
-            return jsonify(disk_guard.status(destinations, queued))
+            everything = self._annotate_downloads(get_db().get_queue_order())
+            queued = everything if include_hidden else [d for d in everything if not d.get('hidden')]
+            return jsonify(disk_guard.status(destinations, queued, everything))
 
         @self.app.route("/api/settings/disk-guard", methods=["GET"])
         @token_required

@@ -17,6 +17,7 @@ vi.mock('../api', () => ({
   retryDownload: vi.fn(), stopDownload: vi.fn(), pauseDownload: vi.fn(), resumeDownload: vi.fn(), deleteDownload: vi.fn(),
 }));
 vi.mock('../api/socket', () => ({ connectSocket: vi.fn(), disconnectSocket: vi.fn() }));
+vi.mock('../api/diskGuard', () => ({ fetchDiskGuard: vi.fn(async () => ({ enabled: true, min_free: 0, default_min_free: 0, disks: [] })), saveDiskGuard: vi.fn() }));
 vi.mock('../lib/pwa', () => ({ applyUpdate: vi.fn() }));
 vi.mock('./GlobalAdd', () => ({
   GlobalAdd: ({ showSecured, vpsReady }: { showSecured: boolean; vpsReady: boolean }) =>
@@ -95,6 +96,7 @@ describe('Layout - header', () => {
     expect(await screen.findByText('1h 2m 5s')).toBeInTheDocument();
     expect(screen.getByText('3.00 GB+')).toBeInTheDocument();
     expect(screen.getByText('5.0 MB/s')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^To download/ }));
     expect(screen.getByText('1 running: 1.00 GB left')).toBeInTheDocument();
     expect(screen.getByText('2 waiting: 2.00 GB')).toBeInTheDocument();
     expect(screen.getByText('1 download of unknown size not counted')).toBeInTheDocument();

@@ -14,7 +14,7 @@ export function toDownloadDetail(stats: Stats): string[] {
   const lines = ['To download (running + waiting)'];
   const running = stats.running_count ?? 0;
   const waiting = stats.waiting_count ?? 0;
-  if (running) lines.push(`${plural(running, 'running')}: ${formatBytes(stats.running_bytes ?? 0)} left`);
+  if (running) lines.push(`${running} running: ${formatBytes(stats.running_bytes ?? 0)} left`);
   if (waiting) lines.push(`${waiting} waiting: ${formatBytes(stats.waiting_bytes ?? 0)}`);
   if (stats.unsized_count) lines.push(`${plural(stats.unsized_count, 'download')} of unknown size not counted`);
   return lines;
