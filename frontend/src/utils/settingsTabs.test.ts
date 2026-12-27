@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isSettingsTabVisible, toggleHiddenTab, VISIBILITY_TAB } from './settingsTabs';
+import { groupTabs, isSettingsTabVisible, toggleHiddenTab, VISIBILITY_TAB } from './settingsTabs';
 
 describe('isSettingsTabVisible', () => {
   it('shows everything while unlocked, the visibility tab and hidden tabs included', () => {
@@ -24,5 +24,15 @@ describe('toggleHiddenTab', () => {
     const list = ['a'];
     toggleHiddenTab(list, 'b');
     expect(list).toEqual(['a']);
+  });
+});
+
+describe('groupTabs', () => {
+  it('orders tabs by group, and leaves out a group with none', () => {
+    const grouped = groupTabs([{ id: 'vr' }, { id: 'status' }, { id: 'folders' }, { id: 'password' }]);
+    expect(grouped.map(g => [g.label, g.tabs.map(t => t.id)])).toEqual([
+      ['General', ['password', 'status']],
+      ['Library', ['folders', 'vr']],
+    ]);
   });
 });

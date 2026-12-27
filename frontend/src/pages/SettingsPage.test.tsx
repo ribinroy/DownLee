@@ -66,6 +66,9 @@ const renderAt = (path: string) => renderWithClient(
   { router: true, initialEntries: [path] },
 );
 const nav = () => within(screen.getByRole('navigation'));
+// A group's own buttons can share a tab's name ("Telegram"); only tabs have a tooltip
+const tabButtons = () => nav().getAllByRole('button').filter(b => b.title);
+const tabButton = (label: string) => tabButtons().find(b => b.textContent!.startsWith(label))!;
 const current = () => nav().getAllByRole('button').find(b => b.getAttribute('aria-current') === 'page')?.textContent;
 const passwordFields = () => document.querySelectorAll<HTMLInputElement>('form input[type="password"]');
 
@@ -107,7 +110,7 @@ describe('SettingsPage - tab routing', () => {
   it('every sidebar entry navigates to its own URL and swaps the panel', { timeout: 20_000 }, async () => {
     renderAt('/settings');
     const expectTab = (label: string, tab: string, testId: string) => {
-      fireEvent.click(nav().getByRole('button', { name: new RegExp(`^${label}`) }));
+      fireEvent.click(tabButton(label));
       expect(screen.getByTestId('location')).toHaveTextContent(`/settings/${tab}`);
       expect(screen.getByTestId(testId)).toBeInTheDocument();
       expect(current()).toContain(label);
@@ -145,6 +148,38 @@ describe('SettingsPage - tab routing', () => {
     renderAt('/settings/sources');
     fireEvent.click(screen.getByTestId('panel-sources'));
     expect(layout.refreshDownloads).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('SettingsPage - groups', () => {
+  const heading = (name: string) => nav().getAllByRole('button', { name }).find(b => b.hasAttribute('aria-expanded'))!;
+  const chip = (name: string) => nav().getAllByRole('button', { name }).find(b => b.hasAttribute('aria-pressed'))!;
+
+  it('has every tab under a heading', () => {
+    renderAt('/settings');
+    expect(tabButtons()).toHaveLength(18);
+  });
+
+  it("keeps the current tab's group open; the others open and close by hand", () => {
+    renderAt('/settings/vps');
+    expect(heading('Server')).toHaveAttribute('aria-expanded', 'true');
+    expect(heading('Library')).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(heading('Server'));
+    expect(heading('Server')).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(heading('Library'));
+    expect(heading('Library')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/vps');
+    fireEvent.click(heading('Library'));
+    expect(heading('Library')).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('on a phone, a group goes to its first tab, and the current one stays put', () => {
+    renderAt('/settings/network');
+    fireEvent.click(chip('Server'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/network');
+    fireEvent.click(chip('Library'));
+    expect(screen.getByTestId('location')).toHaveTextContent('/settings/folders');
+    expect(chip('Library')).toHaveAttribute('aria-pressed', 'true');
   });
 });
 

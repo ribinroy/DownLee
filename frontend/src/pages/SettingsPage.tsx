@@ -1,13 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity, Music } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity, Music, ChevronDown } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails,
   useJobSchedules, useCheckFiles, useThemeSync, useHiddenSettingsTabs,
 } from '../hooks/useSettings';
 import { SettingsVisibility } from '../components/SettingsVisibility';
-import { isSettingsTabVisible, VISIBILITY_TAB } from '../utils/settingsTabs';
+import { groupTabs, isSettingsTabVisible, VISIBILITY_TAB } from '../utils/settingsTabs';
 import { JobSchedule, JobOption } from '../components/JobSchedule';
 import { useUpdatePassword } from '../hooks/useMisc';
 import { VpsSettings } from '../components/VpsSettings';
@@ -51,6 +51,9 @@ export function SettingsPage() {
     else if (!tab) setActiveTab('password');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
+
+  // Sidebar groups opened by hand; the one with the active tab is always open
+  const [openGroups, setOpenGroups] = useState<string[]>([]);
 
   // Navigate to a tab's unique URL (also updates activeTab via the effect)
   const goToTab = (id: TabType) => navigate(settingsTab(id));
@@ -196,7 +199,9 @@ export function SettingsPage() {
   // Locked and the hidden list not in yet: show no tab at all rather than
   // flash the hidden ones for a moment.
   const hiddenPending = !showSecured && hiddenTabs === undefined && hiddenTabsQuery.isPending;
-  const visibleTabs = hiddenPending ? [] : tabs.filter(t => t.show && isSettingsTabVisible(t.id, hiddenTabs ?? [], showSecured));
+  const groups = groupTabs(hiddenPending ? [] : tabs.filter(t => t.show && isSettingsTabVisible(t.id, hiddenTabs ?? [], showSecured)));
+  const visibleTabs = groups.flatMap(g => g.tabs);
+  const activeGroup = groups.find(g => g.tabs.some(t => t.id === activeTab));
   const activeTabMeta = visibleTabs.find(t => t.id === activeTab) ?? visibleTabs[0];
   const activeVisible = visibleTabs.some(t => t.id === activeTab);
   const shownTab = activeVisible ? activeTab : null;
@@ -209,6 +214,20 @@ export function SettingsPage() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hiddenPending, activeVisible, visibleTabs[0]?.id]);
 
+  // The strips scroll sideways on a phone: bring the group and the tab in use
+  // into view. scrollLeft rather than scrollIntoView, which could move the page.
+  const navRef = useRef<HTMLElement | null>(null);
+  const activeGroupId = activeGroup?.id;
+  useEffect(() => {
+    navRef.current?.querySelectorAll('[aria-current], [aria-pressed="true"]').forEach(button => {
+      const strip = button.parentElement!;
+      const box = strip.getBoundingClientRect();
+      const b = button.getBoundingClientRect();
+      if (b.left < box.left) strip.scrollLeft -= box.left - b.left;
+      else if (b.right > box.right) strip.scrollLeft += b.right - box.right;
+    });
+  }, [activeTab, activeGroupId]);
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4 sm:py-6 w-full">
       <div className="flex flex-col md:flex-row md:items-start gap-4 sm:gap-6">
@@ -220,42 +239,82 @@ export function SettingsPage() {
             `self-start` matters - a stretched flex item is its own scroll
             container's full height and sticky would never engage. On phones
             the wrapper is no box at all (`contents`): the title scrolls away
-            and the tabs are the horizontal strip under the header. */}
+            and the tabs are two horizontal strips under the header. */}
         <div className="contents md:flex md:flex-col md:gap-4 md:w-64 md:shrink-0 md:self-start
                         md:sticky md:top-20 md:z-20 md:max-h-[calc(100dvh-7rem)]">
         <div className="md:shrink-0">
           <h1 className="text-xl sm:text-2xl font-bold text-white">Settings</h1>
           <p className="text-slate-400 text-xs sm:text-sm">Manage your preferences and configuration</p>
         </div>
-        <nav className="sticky top-14 md:static z-20 md:min-h-0
-                        flex md:flex-col gap-1
+        <nav ref={navRef} className="sticky top-14 md:static z-20 md:min-h-0
+                        flex flex-col gap-1
                         -mx-3 px-3 py-2 sm:-mx-4 sm:px-4 md:mx-0 md:p-2
-                        overflow-x-auto md:overflow-x-visible md:overflow-y-auto
+                        md:overflow-y-auto
                         border-b md:border border-slate-700/70 md:rounded-xl
                         bg-slate-900/85 md:bg-slate-800/40 backdrop-blur-xl">
-          {visibleTabs.map(tab => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
+          {/* On a phone the groups are a strip of their own, the open one's tabs below it */}
+          <div className="flex md:hidden gap-1 overflow-x-auto">
+            {groups.map(g => (
               <button
-                key={tab.id}
-                onClick={() => goToTab(tab.id)}
-                title={tab.description}
-                aria-current={active ? 'page' : undefined}
-                className={`group flex shrink-0 items-center gap-3 px-3 sm:px-4 py-2.5 rounded-lg text-left transition-colors whitespace-nowrap md:whitespace-normal ${
-                  active
-                    ? 'bg-cyan-500/15 text-cyan-400 md:border md:border-cyan-500/30'
-                    : 'text-slate-400 hover:text-white hover:bg-slate-700/40 md:border md:border-transparent'
+                key={g.id}
+                onClick={() => { if (g !== activeGroup) goToTab(g.tabs[0].id); }}
+                aria-pressed={g === activeGroup}
+                className={`shrink-0 px-3 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                  g === activeGroup ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-white'
                 }`}
               >
-                <Icon className={`w-4 h-4 shrink-0 ${active ? '' : 'text-slate-500 group-hover:text-slate-300'}`} />
-                <span className="flex flex-col min-w-0">
-                  <span className="text-sm font-medium">{tab.label}</span>
-                  <span className={`hidden md:block text-xs truncate ${active ? 'text-cyan-400/70' : 'text-slate-500'}`}>
-                    {tab.description}
-                  </span>
-                </span>
+                {g.label}
               </button>
+            ))}
+          </div>
+          {groups.map(g => {
+            const here = g === activeGroup;
+            const open = here || openGroups.includes(g.id);
+            return (
+              <div key={g.id} className={here ? '' : 'hidden md:block'}>
+                <button
+                  onClick={() => { if (!here) setOpenGroups(ids => (open ? ids.filter(id => id !== g.id) : [...ids, g.id])); }}
+                  aria-expanded={open}
+                  aria-disabled={here || undefined}
+                  aria-controls={`settings-group-${g.id}`}
+                  className={`hidden md:flex w-full items-center justify-between px-4 py-2 rounded-lg text-xs font-semibold uppercase tracking-wide transition-colors ${
+                    here ? 'text-slate-300 cursor-default' : 'text-slate-500 hover:text-white hover:bg-slate-700/40'
+                  }`}
+                >
+                  {g.label}
+                  {!here && <ChevronDown className={`w-4 h-4 transition-transform motion-reduce:transition-none ${open ? '' : '-rotate-90'}`} />}
+                </button>
+                <div
+                  id={`settings-group-${g.id}`}
+                  className={`flex gap-1 overflow-x-auto md:flex-col md:overflow-x-visible ${open ? '' : 'md:hidden'}`}
+                >
+                  {g.tabs.map(tab => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        onClick={() => goToTab(tab.id)}
+                        title={tab.description}
+                        aria-current={active ? 'page' : undefined}
+                        className={`group flex shrink-0 items-center gap-3 px-3 sm:px-4 py-2.5 rounded-lg text-left transition-colors whitespace-nowrap md:whitespace-normal ${
+                          active
+                            ? 'bg-cyan-500/15 text-cyan-400 md:border md:border-cyan-500/30'
+                            : 'text-slate-400 hover:text-white hover:bg-slate-700/40 md:border md:border-transparent'
+                        }`}
+                      >
+                        <Icon className={`w-4 h-4 shrink-0 ${active ? '' : 'text-slate-500 group-hover:text-slate-300'}`} />
+                        <span className="flex flex-col min-w-0">
+                          <span className="text-sm font-medium">{tab.label}</span>
+                          <span className={`hidden md:block text-xs truncate ${active ? 'text-cyan-400/70' : 'text-slate-500'}`}>
+                            {tab.description}
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             );
           })}
         </nav>
