@@ -21,9 +21,9 @@ SECRET_PARAMS = ('token', 'access_token', 'refresh_token', 'api_key', 'apikey',
                  'password', 'secret', 'sig', 'signature')
 
 _SECRET_RE = re.compile(
-    r'(?i)\b(' + '|'.join(SECRET_PARAMS) + r')=([^&\s"\'<>]+)')
+    r'(?i)\b(' + '|'.join(SECRET_PARAMS) + r')=(["\']?)([^&\s"\'<>]+)')
 
-REDACTED = r'\1=[redacted]'
+REDACTED = r'\1=\2[redacted]'
 
 # The log is only ever read by a human or a tail; 10 MB x 5 keeps a useful
 # window without the 70 MB unrotated file this replaced.

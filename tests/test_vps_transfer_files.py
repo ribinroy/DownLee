@@ -268,6 +268,17 @@ def test_pausing_the_last_file_left_pauses_a_stopped_pull(app, client, db, auth,
     assert db.get_download_by_message_id('p-1')['status'] == 'paused'
 
 
+def test_skipping_the_last_file_left_finishes_the_pull_and_announces_it(
+        app, client, db, auth, handler, remote, pull, media_worker):
+    app.vps_downloader = handler
+    url = f"/api/downloads/{pull['id']}/files/status"
+    res = client.post(url, headers=auth, json={'paths': ['ep02.mkv'], 'status': 'skipped'})
+    assert res.get_json()['status'] != 'done' and not media_worker._changes
+    res = client.post(url, headers=auth, json={'paths': ['Extras/sample.mkv'], 'status': 'skipped'})
+    assert res.get_json()['status'] == 'done'
+    assert list(media_worker._changes) == [('download', 'p-1')]
+
+
 def test_resuming_a_paused_pull_from_its_row_resumes_every_file(app, client, db, auth, handler, pull, monkeypatch):
     app.vps_downloader = handler
     db.update_download_by_message_id('p-1', status='paused',

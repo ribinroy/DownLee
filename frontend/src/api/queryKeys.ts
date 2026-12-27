@@ -15,6 +15,7 @@ export const qk = {
   mediaInfo: (sourceKey: string) => ['media-info', sourceKey] as const,
   internetSpeed: () => ['speedtest', 'internet'] as const,
   speedResults: (kind: string) => ['speedtest', 'results', kind] as const,
+  mediaServers: () => ['settings', 'media-servers'] as const,
   vrSettings: () => ['vr', 'settings'] as const,
   downloadProjection: (downloadId: number) => ['vr', 'projection', downloadId] as const,
   analytics: (days: number, groupBy: 'day' | 'hour', includeDeleted: boolean) =>

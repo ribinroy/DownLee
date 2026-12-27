@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, Tv } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
@@ -21,13 +21,14 @@ import { RenameRulesSettings } from '../components/RenameRulesSettings';
 import { SessionsSettings } from '../components/SessionsSettings';
 import { SpeedTestSettings } from '../components/SpeedTestSettings';
 import { VrSettings } from '../components/VrSettings';
+import { MediaServersSettings } from '../components/MediaServersSettings';
 import { FolderSettings } from '../components/FolderSettings';
 import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | typeof VISIBILITY_TAB;
-const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', VISIBILITY_TAB];
+type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'media-servers' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', VISIBILITY_TAB];
 
 export function SettingsPage() {
   const { refreshDownloads, showSecured } = useLayoutContext();
@@ -201,6 +202,7 @@ export function SettingsPage() {
     { id: 'users', label: 'Users', description: 'Roles & bot access', icon: Users, show: true },
     { id: 'vps', label: 'VPS Connection', description: 'Remote SSH/SFTP server', icon: Server, show: true },
     { id: 'vr', label: 'VR headset', description: 'HereSphere & DeoVR library feed', icon: Glasses, show: true },
+    { id: 'media-servers', label: 'Media servers', description: 'Refresh Jellyfin & Plex', icon: Tv, show: true },
     { id: 'jobs', label: 'Jobs', description: 'Maintenance & tools', icon: Wrench, show: true },
     { id: 'network', label: 'Network', description: 'Speed test to this device', icon: Gauge, show: true },
     { id: VISIBILITY_TAB, label: 'Visibility', description: 'Tabs hidden until unlocked', icon: EyeOff, show: true },
@@ -401,6 +403,8 @@ export function SettingsPage() {
         {shownTab === 'network' && <SpeedTestSettings />}
 
         {shownTab === 'vr' && <VrSettings />}
+
+        {shownTab === 'media-servers' && <MediaServersSettings />}
 
         {shownTab === VISIBILITY_TAB && (
           <SettingsVisibility tabs={tabs.filter(t => t.id !== VISIBILITY_TAB)} />
