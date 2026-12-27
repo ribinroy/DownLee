@@ -6,6 +6,7 @@ import { qk } from '../api/queryKeys';
 import { renderWithClient } from '../test/queryWrapper';
 import { captureToasts } from '../test/toasts';
 import { deferred } from '../test/fixtures';
+import { FILE_CLIPBOARD_KEY, setFileClipboard } from '../lib/fileClipboard';
 import { ExplorerPage } from './ExplorerPage';
 
 vi.mock('../api/files', async (orig) => ({
@@ -133,6 +134,7 @@ let toasts: ReturnType<typeof captureToasts>;
 beforeEach(() => {
   vi.resetAllMocks();
   localStorage.clear();
+  setFileClipboard(null);
   vi.mocked(files.fetchFileRoots).mockResolvedValue({ roots, readonly: false, home: '/home/hs', default: X });
   vi.mocked(files.listFiles).mockImplementation(async (path) => {
     const l = LISTINGS[path ?? ''];
@@ -447,6 +449,46 @@ describe('ExplorerPage - clipboard', () => {
     expect(screen.getByRole('button', { name: 'Paste here' })).toBeDisabled();
     ctrl('v');
     expect(files.transferPaths).not.toHaveBeenCalled();
+  });
+
+  /** Another tab of this browser changing the clipboard. */
+  const otherTab = (clip: { paths: string[]; move: boolean } | null) => act(() => {
+    if (clip) localStorage.setItem(FILE_CLIPBOARD_KEY, JSON.stringify(clip)); else localStorage.removeItem(FILE_CLIPBOARD_KEY);
+    window.dispatchEvent(new StorageEvent('storage', { key: FILE_CLIPBOARD_KEY }));
+  });
+
+  it('a folder cut in another tab can be pasted here, which clears it for both', async () => {
+    vi.mocked(files.transferPaths).mockResolvedValue({ results: [{ path: `${X}/Movies` }], errors: [] });
+    await renderPage();
+    expect(barHidden()).toBe(true);
+    otherTab({ paths: ['/other/Movies'], move: true });
+    expect(barHidden()).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Paste here' }));
+    await waitFor(() => expect(files.transferPaths).toHaveBeenCalledWith(['/other/Movies'], X, true));
+    await waitFor(() => expect(barHidden()).toBe(true));
+    expect(localStorage.getItem(FILE_CLIPBOARD_KEY)).toBeNull();
+  });
+
+  it('a move that finishes leaves what another tab copied meanwhile', async () => {
+    const answer = deferred<files.FileOpResponse>();
+    vi.mocked(files.transferPaths).mockReturnValue(answer.promise);
+    await renderPage();
+    fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
+    ctrl('x');
+    ctrl('v');
+    await waitFor(() => expect(files.transferPaths).toHaveBeenCalled());
+    otherTab({ paths: ['/b/1', '/b/2'], move: false });
+    await act(async () => { answer.resolve({ results: [], errors: [] }); });
+    expect(screen.getByText('2 item(s) ready to copy')).toBeInTheDocument();
+  });
+
+  it('the clipboard is still there after leaving the page and coming back', async () => {
+    const { unmount } = await renderPage();
+    fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
+    ctrl('c');
+    unmount();
+    await renderPage();
+    expect(screen.getByText('1 item(s) ready to copy')).toBeInTheDocument();
   });
 
   it('a paste the server is still working on hands over to a progress ring', async () => {

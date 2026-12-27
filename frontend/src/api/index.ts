@@ -1,6 +1,7 @@
 import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult, ErrorInfo } from '../types';
 import type { AudioFormat, AudioQuality } from '../utils/audio';
 import { ApiError } from './apiError';
+import { setFileClipboard } from '../lib/fileClipboard';
 
 export const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : '';
 const TOKEN_KEY = 'auth_token';
@@ -36,6 +37,8 @@ export function clearToken(): void {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(REFRESH_KEY);
   localStorage.removeItem(MEDIA_TOKEN_KEY);
+  // Paths copied in the explorer are not for whoever signs in next.
+  setFileClipboard(null);
 }
 
 // --- Transparent token refresh ---------------------------------------------

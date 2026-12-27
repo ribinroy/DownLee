@@ -1,3 +1,4 @@
+import { getFileClipboard, setFileClipboard } from '../lib/fileClipboard';
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest';
 import {
   API_BASE,
@@ -71,10 +72,12 @@ describe('token storage', () => {
     expect(getRefreshToken()).toBe('r1');
   });
 
-  it('forgets the access, refresh and media tokens together', () => {
+  it('forgets the access, refresh and media tokens together, and the copied files', () => {
     setTokens('a', 'r');
+    setFileClipboard({ paths: ['/a'], move: false });
     localStorage.setItem('media_token', tokenExpiringIn(3600));
     clearToken();
+    expect(getFileClipboard()).toBeNull();
     expect(getToken()).toBeNull();
     expect(getRefreshToken()).toBeNull();
     expect(getMediaToken()).toBeNull();
