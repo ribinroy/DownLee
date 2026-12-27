@@ -76,7 +76,7 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
@@ -92,6 +92,7 @@ Main Thread
 |  |- resume.py                     # Single resume path shared by /api/retry and the watchdog
 |  |- download_queue.py             # Concurrency limits + the waiting line (QueueRunner thread)
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
+|  |- duplicates.py                 # Duplicate finder: staged scan (size, edges, full hash) + checked delete
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
 |  |- vr.py                         # HereSphere/DeoVR library feed: key, projection guess, the two JSON shapes
 |  |- subtitles.py                  # Subtitle tracks (sidecar + embedded) served as WebVTT
@@ -133,6 +134,7 @@ Main Thread
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
+|        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
@@ -466,6 +468,13 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
 - `GET /api/jobs/schedules` - Every job with its schedule, last outcome and next fire time (plus the server's `tz`)
 - `PUT /api/jobs/schedules/<job_id>` - `{enabled?, time? 'HH:MM', days?: [0-6], options?: {...}}` (Monday = 0)
+
+### Duplicate finder (Settings → Storage)
+See *Duplicate finder* below. All take the secured view as `include_hidden`.
+- `GET /api/duplicates` - `{scan: <progress>|null, defaults: [{path, sources}], default_min_size, readonly}`
+- `POST /api/duplicates/scan` - `{folders, min_size?}` (409 while one runs) · `POST /api/duplicates/cancel`
+- `GET /api/duplicates/results?search=&offset=&limit=` - `{scan_id, groups: [{id, size, reclaimable, copies}], total, files, reclaimable}`
+- `POST /api/duplicates/delete` - `{scan_id, paths, permanent?}` -> `{results, errors, bytes, freed}`; trash by default
 
 ### Network speed tests (Settings → Network)
 Two links, measured separately, both recorded in the **`speed_tests`** table
@@ -1157,6 +1166,47 @@ doesn't have. `backend/vr.py` builds that JSON from the finished downloads;
   and the feed; an explorer path has no row, so it keeps the browser-only
   memory. Absolute URLs honour `X-Forwarded-Proto/Host`.
 - PLAY'A and players without a web library read SMB/DLNA, not this feed.
+
+## Duplicate finder
+
+Settings → **Storage** (tab id `storage`). `backend/duplicates.py` owns it;
+one scan at a time on its own daemon thread, scan and results in memory (a
+reload or another device sees them, a service restart drops them).
+
+- **Stages**: same size -> same first + last 64 KB -> same BLAKE2b of the
+  **whole** content. Only the last makes a group; nothing weaker is reported.
+  Biggest files first, so a cancelled scan (which keeps its confirmed groups)
+  has found what matters. A file is compared with its listing (size, mtime,
+  inode) on open and after hashing, and dropped if it changed.
+- **Low priority**: idle I/O class + nice 19 for the scan thread only
+  (`ioprio_set` through ctypes), plus a pause of 25% of each read's own
+  duration - that part works on disks whose scheduler ignores I/O classes.
+- **One copy = one inode.** Hard links are other names of the same copy; a
+  copy with a link count above 1 can only be the one that stays, since deleting
+  a name frees nothing. Folders are visited once by `(dev, inode)`, which
+  covers overlapping choices and bind mounts. FAT/exFAT have no stable inodes
+  (`UNSTABLE_INODE_FS`): there only the first mount is walked and the delete
+  re-check falls back to the edge hash.
+- **Left out**: symlinks, hidden files and folders, trash, `SCREENSHOTS_DIR`,
+  OS folders, partial files, paths of downloads that aren't `done`, sources of
+  a running explorer copy/move (a move deletes its source at the end), anything
+  with an mtime *or ctime* in the last 2 minutes. Network mounts and stacked
+  ones (`fuse.*` such as mergerfs, overlay) are refused/skipped: one file shows
+  up there under two inodes, and deleting "one" would delete both.
+- **Hidden rule**: the nearest configured destination above a file decides
+  (`Visibility`), plus the actual files of hidden downloads that landed in a
+  shared folder. A locked scan doesn't read them; a locked view of an unlocked
+  scan drops those copies, never hints at them, and can't delete them.
+- **`delete()` checks, per file, right before it goes**: the path is in this
+  scan's results; a copy of the group that isn't being deleted is still as it
+  was scanned; the file itself too (stat last); not the same inode; no other
+  hard links; not in use. Then `files.delete()`, so its guards, read-only mode
+  and the trash apply. Selecting every copy of a group is refused outright. A
+  file that changed leaves the results and never counts as the survivor.
+- UI: `components/DuplicateFinder.tsx`, selection rules in
+  `utils/duplicates.ts`. "Select all but the oldest / newest / those in a
+  folder" only ticks boxes, for the groups on screen (30 per page); a new filter
+  clears the selection.
 
 ## The VPS as an explorer drive
 
