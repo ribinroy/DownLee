@@ -451,7 +451,7 @@ export function SettingsPage() {
                 <div>
                   <h3 className="text-white font-medium text-sm">Sync Thumbnails</h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Generate missing thumbnails, clean up orphans, and fix DB counts.
+                    Generate missing thumbnails, clean up orphans, fix DB counts, and clear the player's seek previews.
                   </p>
                 </div>
               </div>
@@ -519,7 +519,13 @@ export function SettingsPage() {
                     {(syncResult.explorer_migrated ?? 0) > 0 && (
                       <div className="text-slate-400">Explorer thumbs carried over: {syncResult.explorer_migrated}</div>
                     )}
-                    {syncResult.generated === 0 && syncResult.orphan_deleted === 0 && syncResult.db_count_fixed === 0 && syncResult.meta_extracted === 0 && syncResult.failed === 0 && syncResult.explorer_pruned === 0 && (
+                    {(syncResult.seek_previews_deleted ?? 0) > 0 && (
+                      <div className="text-amber-400">
+                        Seek previews cleared: {syncResult.seek_previews_deleted}
+                        {` (${formatBytes(syncResult.seek_previews_freed ?? 0)})`}
+                      </div>
+                    )}
+                    {syncResult.generated === 0 && !syncResult.seek_previews_deleted && syncResult.orphan_deleted === 0 && syncResult.db_count_fixed === 0 && syncResult.meta_extracted === 0 && syncResult.failed === 0 && syncResult.explorer_pruned === 0 && (
                       <div className="col-span-2 text-slate-400">Everything is already in sync.</div>
                     )}
                   </div>

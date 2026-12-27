@@ -115,6 +115,32 @@ def range_response(file_path, mime_type=None, download_name=None):
     return response
 
 
+def seek_previews_response(video_path, at):
+    """Where a video's seek previews stand; asking also gets them made. Shared
+    by the per-download and by-path routes, like the image below."""
+    import math
+    from flask import jsonify
+    from backend import seek_previews
+    from backend.files import kind_for
+    if not video_path.is_file() or kind_for(video_path.name) != 'video':
+        return jsonify({"error": "Not a video"}), 400
+    try:
+        at = float(at or 0)
+    except (TypeError, ValueError):
+        at = 0.0
+    return jsonify(seek_previews.status(video_path, at if math.isfinite(at) else 0.0))
+
+
+def seek_preview_image_response(video_path, n):
+    """One seek preview as a JPEG, 404 until it is made (?n=)."""
+    from flask import jsonify, send_file
+    from backend import seek_previews
+    frame = seek_previews.frame_file(video_path, n)
+    if not frame:
+        return jsonify({"error": "No preview"}), 404
+    return send_file(frame, mimetype='image/jpeg', max_age=86400)
+
+
 def subtitle_response(video_path, track_id):
     """One subtitle track of a video as a WebVTT response - shared by the
     per-download route and the explorer's by-path route, so the two can't
