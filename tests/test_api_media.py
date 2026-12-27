@@ -152,8 +152,9 @@ def test_ytdlp_version_runs_the_binary(app, client, db, auth, tmp_path):
 def test_schedules_carry_next_run_and_the_servers_clock(client, db, auth):
     body = client.get('/api/jobs/schedules', headers=auth).get_json()
     assert {j['id'] for j in body['jobs']} == set(body['schedules'])
-    # Nothing enabled but the theme sync, which is on (daily) out of the box
-    assert all(s['next_run'] is None for k, s in body['schedules'].items() if k != 'theme_sync')
+    # Only the theme sync (daily) and yt-dlp's updates (weekly) are on out of the box
+    on = {'theme_sync', 'ytdlp_upgrade'}
+    assert {k for k, s in body['schedules'].items() if s['next_run']} == on
     assert body['schedules']['theme_sync']['next_run']
     assert body['server_time'] and body['tz']
 

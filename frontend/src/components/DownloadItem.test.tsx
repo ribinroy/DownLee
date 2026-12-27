@@ -17,7 +17,7 @@ vi.mock('../api', () => ({
   ensureMediaToken: vi.fn(),
   fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(), setStartAt: vi.fn(),
   stopAllDownloads: vi.fn(), resumeAllDownloads: vi.fn(),
-  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn(),
 }));
 // Needs locale data registered by main.tsx; the date is not what is under test.
 vi.mock('react-time-ago', () => ({ default: ({ date }: { date: Date }) => <time dateTime={date.toISOString()}>ago</time> }));

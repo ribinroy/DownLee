@@ -222,3 +222,20 @@ def test_server_list_falls_back_when_the_directory_is_down(monkeypatch):
     monkeypatch.setattr(inet, '_servers_cache', {'at': 0.0, 'servers': None})
     servers = inet.fetch_servers()
     assert servers and servers[0]['server'].startswith('https://')
+
+
+def test_done_is_said_after_the_result_is_saved_even_when_saving_fails(monkeypatch):
+    from backend import speedtest as inet
+    monkeypatch.setattr(inet, 'fetch_servers', lambda: [{'name': 'x', 'server': 'https://x'}])
+    monkeypatch.setattr(inet, 'pick_server', lambda servers, cancelled=None: dict(servers[0], probe_ms=1.0))
+    monkeypatch.setattr(inet, 'fetch_meta', lambda s: {})
+    monkeypatch.setattr(inet, 'measure_ping', lambda s, count=8, cancelled=None: [1.0])
+    for name in ('measure_download', 'measure_upload'):
+        monkeypatch.setattr(inet, name, lambda s, **kw: [(0.0, 0), (1.0, 1_000_000)])
+    test, seen = inet.InternetSpeedTest(), []
+
+    def save(result):
+        seen.append(test._state['phase'])
+        raise RuntimeError('database is away')
+    test._run(save)
+    assert seen == ['upload'] and test._state['phase'] == 'done' and test._state['result']

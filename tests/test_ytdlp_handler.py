@@ -516,7 +516,6 @@ def test_already_downloaded_finishes_early(dl, db, sock, spawn):
     row = db.get_download_by_message_id('m1')
     assert row['status'] == 'done' and row['progress'] == 100
     assert sock.of('download:progress') == []     # returned before the next line
-    assert proc.returncode is None                 # process.wait() never ran
     assert 'm1' not in dl.processes
 
 
@@ -953,34 +952,3 @@ def test_ytdlp_version_route_reports_a_broken_binary(app, client, auth, monkeypa
     monkeypatch.setattr(subprocess, 'run', missing)
     body = client.get('/api/jobs/ytdlp-version', headers=auth).get_json()
     assert body['version'] is None and 'yt-dlp' in body['error']
-
-
-def test_ytdlp_upgrade_job_pip_installs_into_the_venv(client, auth, monkeypatch):
-    from backend import jobs
-    calls = []
-    versions = iter(['2025.12.01', '2026.01.01'])
-
-    def fake_run(cmd, **k):
-        calls.append(cmd)
-        if cmd[1:] == ['--version']:
-            return completed(stdout=next(versions) + '\n')
-        return completed()
-    monkeypatch.setattr(jobs.subprocess, 'run', fake_run)
-    body = client.post('/api/jobs/ytdlp-upgrade', headers=auth).get_json()
-    assert body['old_version'] == '2025.12.01' and body['new_version'] == '2026.01.01'
-    assert body['upgraded'] is True
-    assert calls[0][0] == YtdlpDownloader.YTDLP_PATH
-    assert calls[1][-3:] == ['install', '--upgrade', 'yt-dlp'] and calls[1][0].endswith('venv/bin/pip')
-
-
-def test_ytdlp_upgrade_job_surfaces_a_pip_failure(client, auth, monkeypatch):
-    from backend import jobs
-
-    def fake_run(cmd, **k):
-        if cmd[1:] == ['--version']:
-            return completed(stdout='2025.12.01')
-        return completed(stderr='No matching distribution', returncode=1)
-    monkeypatch.setattr(jobs.subprocess, 'run', fake_run)
-    res = client.post('/api/jobs/ytdlp-upgrade', headers=auth)
-    assert res.status_code == 500
-    assert 'No matching distribution' in res.get_json()['error']

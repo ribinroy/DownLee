@@ -3,11 +3,12 @@ import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { useLocation } from 'react-router-dom';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
+import { announceUpdate } from '../lib/announceUpdate';
 import { captureToasts } from '../test/toasts';
 import { ErrorNotice } from './ErrorNotice';
 import type { ErrorInfo } from '../types';
 
-vi.mock('../api', () => ({ fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn() }));
+vi.mock('../api', () => ({ fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn() }));
 
 const RAW = "ERROR: [youtube] abc: Sign in to confirm you're not a bot.";
 const info = (action: ErrorInfo['action']): ErrorInfo => ({ code: 'x', title: 'What happened', hint: 'What to do.', action });
@@ -127,17 +128,25 @@ describe('ErrorNotice - the button', () => {
     expect(screen.queryByRole('button', { name: 'Choose another quality' })).toBeNull();
   });
 
-  it('upgrades yt-dlp in place and says how it went', async () => {
+  it('starts the yt-dlp update, follows it, and says how it went once', async () => {
     const toasts = captureToasts();
-    vi.mocked(api.upgradeYtdlp)
-      .mockResolvedValueOnce({ upgraded: true, old_version: '1', new_version: '2' })
-      .mockResolvedValueOnce({ upgraded: false, new_version: '2' })
-      .mockResolvedValueOnce({ error: 'pip failed' });
+    const state = (over: Partial<api.YtdlpUpdate>): api.YtdlpUpdate => ({
+      running: false, phase: null, target: null, waiting_for: 0, last: null, last_update: null, skipped: null, ...over,
+    });
+    const last = { status: 'updated' as const, message: 'updated 1 -> 2', from: '1', to: '2', at: 'today' };
+    vi.mocked(api.upgradeYtdlp).mockResolvedValue({ ...state({ running: true, phase: 'checking' }), started: true });
+    vi.mocked(api.fetchYtdlpUpdate).mockResolvedValue(state({ last }));
     show({ info: upgrade });
-    for (const title of ['yt-dlp upgraded', 'yt-dlp is already up to date', 'yt-dlp upgrade failed']) {
-      fireEvent.click(await screen.findByRole('button', { name: 'Upgrade yt-dlp' }));
-      await waitFor(() => expect(toasts.titles().at(-1)).toBe(title));
-    }
+    expect(api.fetchYtdlpUpdate).not.toHaveBeenCalled();   // a failed row doesn't poll
+    fireEvent.click(await screen.findByRole('button', { name: 'Upgrade yt-dlp' }));
+    await waitFor(() => expect(toasts.titles()).toEqual(['Updating yt-dlp', 'yt-dlp updated']), { timeout: 4000 });
+    expect(await screen.findByRole('button', { name: 'Upgrade yt-dlp' })).toBeEnabled();
+    announceUpdate(last);
+    expect(toasts.titles()).toHaveLength(2);
+
+    vi.mocked(api.upgradeYtdlp).mockRejectedValue(new Error('no answer'));
+    fireEvent.click(screen.getByRole('button', { name: 'Upgrade yt-dlp' }));
+    await waitFor(() => expect(toasts.titles().at(-1)).toBe("Couldn't start the yt-dlp update"));
     toasts.stop();
   });
 

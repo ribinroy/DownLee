@@ -9,7 +9,7 @@ import { SettingsPage } from './SettingsPage';
 
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
-  fetchCookies: vi.fn(), saveCookies: vi.fn(), getYtdlpVersion: vi.fn(), upgradeYtdlp: vi.fn(), syncThumbnails: vi.fn(),
+  fetchCookies: vi.fn(), saveCookies: vi.fn(), getYtdlpVersion: vi.fn(), fetchYtdlpUpdate: vi.fn(), syncThumbnails: vi.fn(),
   checkFiles: vi.fn(), fetchJobSchedules: vi.fn(), updatePassword: vi.fn(), clearToken: vi.fn(),
   fetchHiddenSettingsTabs: vi.fn(), saveHiddenSettingsTabs: vi.fn(),
 }));
@@ -75,6 +75,9 @@ beforeEach(() => {
   vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
   vi.mocked(api.fetchCookies).mockResolvedValue('# cookies');
   vi.mocked(api.getYtdlpVersion).mockResolvedValue({ version: '2026.01.01' });
+  vi.mocked(api.fetchYtdlpUpdate).mockResolvedValue({
+    running: false, phase: null, target: null, waiting_for: 0, last: null, last_update: null, skipped: null,
+  });
   vi.mocked(api.fetchJobSchedules).mockResolvedValue({ tz: 'Europe/Berlin', schedules: {
     ytdlp_upgrade: { enabled: true, time: '04:00', days: [0], last_run: null, last_status: null, last_summary: null, next_run: null },
   } } as unknown as api.JobSchedulesResponse);
@@ -236,29 +239,6 @@ describe('SettingsPage - jobs', () => {
     await waitFor(() => expect(screen.getByTestId('job-ytdlp_upgrade')).toHaveTextContent('04:00|Europe/Berlin'));
     expect(screen.getByTestId('job-sync_thumbnails')).toHaveTextContent('none|Europe/Berlin');
     expect(screen.getByTestId('job-check_files')).toHaveTextContent('none|Europe/Berlin');
-  });
-
-  it('upgrading yt-dlp toasts the version change, "up to date", or the error', async () => {
-    vi.mocked(api.upgradeYtdlp)
-      .mockResolvedValueOnce({ upgraded: true, old_version: '2026.01.01', new_version: '2026.02.01' })
-      .mockResolvedValueOnce({ upgraded: false, new_version: '2026.02.01' })
-      .mockResolvedValueOnce({ error: 'pip failed' })
-      .mockRejectedValueOnce(new Error('x'));
-    const capture = captureToasts();
-    renderAt('/settings/jobs');
-    const button = await screen.findByRole('button', { name: 'Upgrade yt-dlp' });
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.titles()).toContain('yt-dlp upgraded'));
-    expect(capture.toasts.at(-1)?.message).toBe('2026.01.01 → 2026.02.01');
-    expect(await screen.findByText('Current version: 2026.02.01')).toBeInTheDocument();
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('Already up to date (2026.02.01)'));
-    expect(capture.toasts.at(-1)?.title).toBe('yt-dlp');
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('pip failed'));
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('Failed to upgrade yt-dlp'));
-    capture.stop();
   });
 
   it('the thumbnail sync reports its stats inline, or that everything was in sync', async () => {

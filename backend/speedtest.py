@@ -352,9 +352,12 @@ class InternetSpeedTest:
                 'upload_mbps': throughput_mbps(up), 'upload_bytes': up[-1][1],
                 'meta': meta,
             }
-            self._set(phase='done', result=result, live_mbps=0.0, progress=1.0)
             if on_done:
-                on_done(result)
+                try:
+                    on_done(result)  # before "done", which makes the page read the history
+                except Exception:  # noqa: BLE001 - the figures are still worth showing
+                    logger.exception('the speed test result could not be saved')
+            self._set(phase='done', result=result, live_mbps=0.0, progress=1.0)
         except Cancelled:
             self._set(phase='idle', live_mbps=0.0, progress=0.0)
         except (OSError, http.client.HTTPException, RuntimeError, ValueError) as e:

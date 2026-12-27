@@ -20,6 +20,7 @@ Main Thread
   |- Event loop thread (daemon) ..... asyncio loop for yt-dlp subprocesses
   |- VPS threads (daemon) ........... one thread per SFTP transfer + hourly autoSync loop
   |- Job scheduler (daemon) ......... fires due maintenance jobs (backend/jobs.py)
+  |- yt-dlp update (daemon) ......... only while one runs (backend/ytdlp_update.py)
   |- Download queue (daemon) ........ starts waiting downloads as slots free (backend/download_queue.py)
   |- Network watchdog (daemon) ...... resumes downloads the uplink interrupted
   |- Torrent watcher (daemon) ....... stops completed torrents from seeding
@@ -95,6 +96,8 @@ Main Thread
 |  |- download_queue.py             # Concurrency limits + the waiting line (QueueRunner thread)
 |  |- bandwidth.py                  # Download speed limit: schedule + the token bucket every local download pays into
 |  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
+|  |- ytdlp_update.py               # yt-dlp updates: look, wait, swap, check, roll back; journal for a cut-off one
+|  |- ytdlp_gate.py                 # Keeps running yt-dlp processes and an update apart
 |  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
 |  |- errors.py                     # Raw yt-dlp/Telegram/VPS errors -> plain words + the button that fixes them
 |  |- disk_guard.py                 # Low-disk protection: free-space survey + ledger the queue decides with
@@ -147,6 +150,7 @@ Main Thread
 |        |- ToDownloadPill.tsx      # Header "to download" figure + the per-disk space forecast
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
 |        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
+|        |- YtdlpUpdateCard.tsx     # Settings → Jobs: installed yt-dlp, update now, what it is doing, a rolled-back version
 |        |- StatusSettings.tsx      # Settings → Status: is everything working, problems first
 |        |- AudioSettings.tsx       # Settings → Audio: music folder, default format and quality
 |        |- AudioPicker.tsx         # MP3/M4A + quality, shared by Settings → Audio and the add dialog
@@ -288,7 +292,8 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 ### URL Downloads (yt-dlp)
 - `POST /api/url/check` - Check URL & get available formats; unsupported -> `{supported: false, error, error_info?}` (see *Error explanations*)
 - `POST /api/url/download` - Start download with format selection; optional `start_at` (ISO with offset) schedules it instead; optional `audio` `{format?, quality?, folder?}` saves only the sound (what is left out comes from Settings → Audio; 400 with the reason for a bad folder). `/api/url/check` answers `audio: {aac, only, size: {mp3, m4a}, folder}`, or null for a link without sound
-- `POST /api/jobs/ytdlp-version` / `POST /api/jobs/ytdlp-upgrade`
+- `GET /api/jobs/ytdlp-version` - `{version}`
+- `POST /api/jobs/ytdlp-upgrade` `{retry_skipped?}` - start an update and answer at once: `{started, ...}` plus what `GET /api/jobs/ytdlp-update` gives: `{running, phase: checking|preparing|waiting|installing|verifying|rolling_back|null, target, waiting_for, last: {status, message, from, to, at}|null, last_update, skipped: {version, reason, at}|null}` (see *yt-dlp updates*)
 
 ### Per-Source Specs (Mappings)
 - CRUD at `/api/mappings` and `/api/mappings/<id>` (folder, quality, is_secured per source)
@@ -443,7 +448,14 @@ daemon thread alongside the Flask/asyncio/VPS threads.
   adding an entry there and rendering `<JobSchedule jobId=...>` next to its button.
 - **Schedules are one JSON blob** in the settings table (`job_schedules`), keyed
   by job id: `{enabled, time 'HH:MM', days [0-6], last_run, last_status,
-  last_summary, armed_at, options}`.
+  last_summary, armed_at, retry_at, chosen, options}`. Saving one job writes all
+  of them, so `chosen` marks an entry somebody actually set: an unchosen one
+  still shaped like the old "off, 03:00, every day" gets its job's `default`.
+- **A job that can take hours has `start` and `running`** next to `run`: the
+  scheduler only starts it on its own thread and goes on to the others. A result
+  can carry `retry_after` (seconds) -> `retry_at`, a run on any day outside the
+  weekly slots, as long as the schedule is on; `failed(result)` makes an outcome
+  that didn't raise count as `error`.
 - **Job options** are a job's own switches, declared with their defaults in
   `JOBS[id]['options']` and saved in its schedule entry (`PUT
   /api/jobs/schedules/<id>` `{options: {...}}`; an unknown key is a 400, an
@@ -468,6 +480,49 @@ daemon thread alongside the Flask/asyncio/VPS threads.
 - UI: `components/JobSchedule.tsx` under each job in Settings -> Jobs - a toggle,
   a `<input type="time">`, seven day chips, and next/last run. Every control saves
   on change; the server echoes back the recomputed next run.
+
+### yt-dlp updates
+
+Job `ytdlp_upgrade`, **on by default, Sundays 05:00**. `backend/ytdlp_update.py`;
+the button (`start()`) and the scheduler run the same `run_job('ytdlp_upgrade')`
+on a thread. Outcomes are in the `ytdlp_update` setting: `last`, `last_update`
+(the last new version), `skipped`.
+
+- **`backend/ytdlp_gate.py`: everything that starts yt-dlp goes through `gate`**
+  (`with gate.use():` on a thread, `await gate.enter()` / `gate.leave()` on the
+  loop) - a new call must too, or an update can swap the files under it. An
+  update closes it only when nobody is inside, and waiting for that holds nobody
+  back. It stays closed for the swap and the checks (~10 s); meanwhile downloads
+  and themes wait, a link check or search gives up after 60 s with a reason.
+- **Order**: look (pip dry run) -> download the wheels, try the *old* version,
+  back up -> wait for the gate, up to 2 h -> journal, install offline -> check ->
+  keep or go back. No free moment (`postponed`) and no internet (`offline`) are
+  not errors; both try again after 3 h.
+- **The version comes from the index, never from `pip install --upgrade`**:
+  offline that exits 0 with "nothing to do", i.e. "up to date".
+- **yt-dlp-ejs goes along** when it is installed: each yt-dlp accepts one version
+  of it (YouTube needs it) and pip doesn't move it, since it is an extra. One that
+  fell behind is brought along even without a new yt-dlp.
+- **`check()`** needs no internet: a web server on 127.0.0.1 with a WAV on it, and
+  yt-dlp run on it as a download (through the real `YtdlpGovernor`, so the plugin
+  has to load *and* be paid through), an audio-only one, a link check, a theme and a
+  search. The
+  options come from `YtdlpDownloader.download_args()` / `check_args()` and
+  `movie_folders.theme_args()` / `search_args()`, `audio.ytdlp_args()` - **put new options there**, so
+  they are tried too. A failed check runs once more, and one the old version
+  failed as well doesn't count. What it can't see: whether a site works.
+- **Going back copies files, not pip**: everything the changed packages own (from
+  their RECORD) is in `<venv>/.ytdlp-update/backup`. A version that failed its
+  checks is `skipped` until a newer one is out or "Try again"; one that failed
+  only to *install* is tried again. A yt-dlp that doesn't start at all is
+  installed anew, skipped or not.
+- **Cut off halfway**: `journal.json` is written (fsync) before the first change
+  and removed once the result is on disk. `recover()` in `main()`, before anything
+  uses yt-dlp, restores when it finds one. The `lock` file is held through pip
+  (inherited), so a pip that outlived DownLee is waited for.
+- **Tests**: the autouse `ytdlp_env` fixture (conftest) points it at an empty
+  folder, refuses pip and only records `start()` - the job is on by default, so
+  any scheduler tick in a test could otherwise update the real venv.
 
 ## File Explorer (local disks)
 Live filesystem access - every call reads the disk, nothing is indexed or cached.
@@ -626,7 +681,7 @@ left alone too (`_UNDECIDED`).
 - A refused restart says why through `resume.restart_failure()` (Telegram's
   `restart_errors`), and the row gets its previous error back.
 - **Actions** are resolved by `hooks/useErrorAction.ts`: `settings` (a tab),
-  `upgrade_ytdlp` (as hidden as the Jobs tab), `retry`, `quality` (opens the add
+  `upgrade_ytdlp` (as hidden as the Jobs tab; it starts the update and follows it), `retry`, `quality` (opens the add
   dialog through `lib/addUrl.ts`). One that leads nowhere - no such handler here,
   or a settings tab hidden while locked - is no button. So **a hint never names a
   settings tab**; only the button does.
@@ -859,7 +914,8 @@ VPS. `backend/bandwidth.py` owns the settings, the schedule and the bucket.
   from the shared bucket. It is loaded on every run so a limit switched on later
   reaches running downloads; without a limit it is one non-blocking read per
   block. Limits of it: anything yt-dlp hands to **ffmpeg** (some live streams)
-  is not limited; if a yt-dlp upgrade ever breaks the plugin, `--limit-rate`
+  is not limited; if a yt-dlp ever breaks the plugin (an update is rolled back for
+  that, but not one done by hand), `--limit-rate`
   (passed when a limit is in force at launch) still caps that process, unshared
   and fixed, and a warning is logged. The browser fallback is limited only in
   its direct (aiohttp) download, not when Chromium fetches the file. Theme songs

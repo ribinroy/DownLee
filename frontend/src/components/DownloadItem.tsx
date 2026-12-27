@@ -711,7 +711,7 @@ export const DownloadItem = memo(function DownloadItem({
                 <span>{formatBytes(download.downloaded_bytes)} / {formatBytes(download.total_bytes)}</span>
                 {!converting && <span>{formatSpeed(download.speed)}</span>}
               </div>
-              {labelChip && <div className="mb-1">{labelChip}</div>}
+              {labelChip && <div className="mb-1 text-slate-400">{labelChip}</div>}
               <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
                 <div
                   className={`h-full transition-all duration-300 ${download.status === 'stopped' ? 'bg-yellow-500' : download.status === 'paused' ? 'bg-amber-400' : 'progress-shimmer'}`}

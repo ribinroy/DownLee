@@ -12,7 +12,7 @@ import { fetchAudioSettings, saveAudioSettings, type AudioSettings } from '../ap
 vi.mock('../api', () => ({
   fetchTorrentConfig: vi.fn(), fetchVpsFolders: vi.fn(), fetchMappings: vi.fn(),
   addTorrent: vi.fn(), addTorrentFile: vi.fn(), checkUrl: vi.fn(), downloadUrl: vi.fn(),
-  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn(),
   browseLocal: vi.fn(),
 }));
 vi.mock('../api/audio', () => ({ fetchAudioSettings: vi.fn(), saveAudioSettings: vi.fn() }));

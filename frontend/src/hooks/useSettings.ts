@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   fetchMappings, createMapping, updateMapping, deleteMapping,
   fetchCookies, saveCookies, fetchHiddenSettingsTabs, saveHiddenSettingsTabs,
-  getYtdlpVersion, upgradeYtdlp, syncThumbnails, checkFiles, runThemeSync, fetchJobSchedules, saveJobSchedule,
+  getYtdlpVersion, fetchYtdlpUpdate, upgradeYtdlp, syncThumbnails, checkFiles, runThemeSync, fetchJobSchedules, saveJobSchedule,
   fetchUsers, syncUsers, updateUserRole,
   fetchBotQueries, saveBotQuery, deleteBotQuery, testBotQuery,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule,
@@ -83,9 +83,24 @@ export function useYtdlpVersion(enabled = true) {
   return useQuery({ queryKey: qk.ytdlpVersion(), queryFn: getYtdlpVersion, enabled });
 }
 
+/** What an update is doing; followed closely while one runs, and looked at now
+ *  and then otherwise, since the scheduler can start one too. */
+export function useYtdlpUpdate(enabled = true) {
+  return useQuery({
+    enabled,
+    queryKey: qk.ytdlpUpdate(),
+    queryFn: fetchYtdlpUpdate,
+    staleTime: 0,
+    refetchInterval: q => (q.state.data?.running ? 1500 : 30_000),
+  });
+}
+
 export function useUpgradeYtdlp() {
   const qc = useQueryClient();
-  return useMutation({ mutationFn: () => upgradeYtdlp(), onSuccess: () => qc.invalidateQueries({ queryKey: qk.ytdlpVersion() }) });
+  return useMutation({
+    mutationFn: (retrySkipped: boolean) => upgradeYtdlp(retrySkipped),
+    onSuccess: state => qc.setQueryData(qk.ytdlpUpdate(), state),
+  });
 }
 
 export function useSyncThumbnails() {

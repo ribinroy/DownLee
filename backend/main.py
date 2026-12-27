@@ -79,6 +79,11 @@ def main(argv=None):
     if not validate_credentials():
         return
 
+    # Undo a yt-dlp update that was cut off halfway, before anything uses it
+    from backend import ytdlp_update
+    if ytdlp_update.recover():
+        print("↩️  An interrupted yt-dlp update was undone")
+
     # Shared download state
     download_tasks = {}  # key: message_id, value: asyncio.Task
 
@@ -115,7 +120,7 @@ def main(argv=None):
     vps_downloader.start_autosync()
     print("🗄️  VPS autoSync scheduler started")
 
-    # Start the maintenance job scheduler (thumbnail sync, yt-dlp upgrade)
+    # Start the maintenance job scheduler (thumbnail sync, yt-dlp updates)
     JobScheduler().start()
     print("⏰ Job scheduler started")
 

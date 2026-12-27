@@ -16,7 +16,7 @@ vi.mock('../api', () => ({
   fetchDownloads: vi.fn(), fetchStats: vi.fn(), fetchAuthors: vi.fn(),
   fetchVpsConfig: vi.fn(), fetchVpsFolders: vi.fn(),
   retryDownload: vi.fn(), stopDownload: vi.fn(), pauseDownload: vi.fn(), resumeDownload: vi.fn(), deleteDownload: vi.fn(),
-  fetchHiddenSettingsTabs: vi.fn(async () => []), upgradeYtdlp: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(async () => []), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn(),
 }));
 vi.mock('../api/socket', () => ({ connectSocket: vi.fn(), disconnectSocket: vi.fn() }));
 vi.mock('../api/diskGuard', () => ({ fetchDiskGuard: vi.fn(async () => ({ enabled: true, min_free: 0, default_min_free: 0, disks: [] })), saveDiskGuard: vi.fn() }));

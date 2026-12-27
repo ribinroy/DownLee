@@ -39,6 +39,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from backend import heartbeat
 from backend.database import get_db
 from backend.heartbeat import safe_text
+from backend.ytdlp_gate import Updating, gate
 
 logger = logging.getLogger(__name__)
 
@@ -264,7 +265,10 @@ def _check_torrent(client):
 
 def _check_ytdlp(path):
     try:
-        run = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=25)
+        with gate.use(20):
+            run = subprocess.run([path, '--version'], capture_output=True, text=True, timeout=25)
+    except Updating:
+        raise Trouble('It is being updated.') from None
     except subprocess.TimeoutExpired:
         raise Trouble("It didn't start in time.") from None
     except OSError:
@@ -476,6 +480,8 @@ class _Snapshot:
     def ytdlp(self):
         from backend.ytdlp_handler import YtdlpDownloader
         path = YtdlpDownloader.YTDLP_PATH
+        if gate.closed:  # its files are being swapped: missing now means nothing
+            return {'state': OK, 'message': 'Being updated.', 'checked_at': time.time(), 'tab': 'jobs'}
         try:
             tag = (path, os.stat(path).st_mtime_ns)
         except OSError:

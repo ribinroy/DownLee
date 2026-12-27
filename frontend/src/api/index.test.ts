@@ -25,7 +25,7 @@ import {
   fetchVpsFolders, addVpsFolders, fetchVpsFolderDeleteImpact, deleteVpsFolder, updateVpsFolder,
   fetchVpsFiles, downloadVpsFile, deleteVpsRemote,
   fetchAnalytics, checkVideoFile, checkFiles, fetchJobSchedules, saveJobSchedule,
-  syncThumbnails, getYtdlpVersion, upgradeYtdlp,
+  syncThumbnails, getYtdlpVersion, upgradeYtdlp, fetchYtdlpUpdate,
   getMediaToken, ensureMediaToken, startMediaTokenKeeper, getVideoStreamUrl, getThumbUrl,
   type RenameRuleInput,
 } from './index';
@@ -1010,6 +1010,19 @@ describe('jobs', () => {
     const fetchMock = stubFetch(jsonResponse({ ok: 1 }));
     await expect(call()).resolves.toEqual({ ok: 1 });
     expect(sentRequest(fetchMock)).toMatchObject({ url: api(path), method });
+  });
+
+  it('a yt-dlp update is started with or without the skipped version, and followed', async () => {
+    const fetchMock = stubFetch(jsonResponse({ started: true }), jsonResponse({ started: true }), jsonResponse({ running: true }),
+      jsonResponse({ error: 'busy' }, 500), jsonResponse({}, 500));
+    await upgradeYtdlp();
+    expect(sentRequest(fetchMock).body).toEqual({ retry_skipped: false });
+    await upgradeYtdlp(true);
+    expect(sentRequest(fetchMock, 1).body).toEqual({ retry_skipped: true });
+    await expect(fetchYtdlpUpdate()).resolves.toEqual({ running: true });
+    expect(sentRequest(fetchMock, 2)).toMatchObject({ url: api('/api/jobs/ytdlp-update'), method: 'GET' });
+    await expect(upgradeYtdlp()).rejects.toThrow('busy');
+    await expect(fetchYtdlpUpdate()).rejects.toThrow('Failed to load the yt-dlp update');
   });
 });
 
