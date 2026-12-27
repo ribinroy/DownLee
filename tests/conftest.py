@@ -167,6 +167,10 @@ class _RecordingWorker:
         return {'current': None, 'running': [], 'recent': [],
                 'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
 
+    def health(self):
+        return {'threads': 0, 'alive': 0, 'running': 0, 'running_since': None, 'waiting': len(self.jobs),
+                'waiting_since': None, 'started_at': None, 'ended_at': None, 'failures': 0, 'last_error': None}
+
     @contextmanager
     def hold(self, paths):
         yield
@@ -226,6 +230,17 @@ def _reset_speed_limiter():
     limiter.reset()
     yield
     limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_status():
+    """What workers reported and what was checked is process-global."""
+    from backend import heartbeat, status
+    heartbeat.reset()
+    status.reset()
+    yield
+    heartbeat.reset()
+    status.reset()
 
 
 @pytest.fixture(autouse=True)

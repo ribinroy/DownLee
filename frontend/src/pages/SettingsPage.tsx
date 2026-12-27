@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
   useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
@@ -25,13 +25,14 @@ import { VrSettings } from '../components/VrSettings';
 import { MediaServersSettings } from '../components/MediaServersSettings';
 import { FolderSettings } from '../components/FolderSettings';
 import { DuplicateFinder } from '../components/DuplicateFinder';
+import { StatusSettings } from '../components/StatusSettings';
 import { LowDiskSettings } from '../components/LowDiskSettings';
 import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | 'media-servers' | 'speed' | typeof VISIBILITY_TAB;
-const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage', VISIBILITY_TAB];
+type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | 'media-servers' | 'speed' | 'status' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'status', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage', VISIBILITY_TAB];
 
 export function SettingsPage() {
   const { refreshDownloads, showSecured } = useLayoutContext();
@@ -196,6 +197,7 @@ export function SettingsPage() {
 
   const tabs: { id: TabType; label: string; description: string; icon: typeof Key; show: boolean }[] = [
     { id: 'password', label: 'Password', description: 'Change your account password', icon: Key, show: true },
+    { id: 'status', label: 'Status', description: 'Is everything working?', icon: Activity, show: true },
     { id: 'sources', label: 'Sources', description: 'Per-source folders & defaults', icon: Globe, show: true },
     { id: 'folders', label: 'Movies & themes', description: 'Movie folders & theme songs', icon: Clapperboard, show: true },
     { id: 'renaming', label: 'Renaming', description: 'Rewrite filenames before download', icon: Wand2, show: true },
@@ -347,6 +349,8 @@ export function SettingsPage() {
             <SessionsSettings onSignedOut={() => { clearToken(); window.location.reload(); }} />
           </>
         )}
+
+        {shownTab === 'status' && <StatusSettings tabs={visibleTabs} />}
 
         {shownTab === 'sources' && <SourcesSettings onChange={refreshDownloads} />}
 

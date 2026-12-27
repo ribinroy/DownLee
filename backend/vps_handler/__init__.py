@@ -21,7 +21,7 @@ from pathlib import Path
 
 from backend.config import DOWNLOAD_DIR
 from backend.database import get_db, generate_uuid
-from backend import metrics
+from backend import heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.bandwidth import limiter
 
@@ -849,12 +849,16 @@ class VpsDownloader:
         thread.start()
 
     def _sync_loop(self):
+        heartbeat.register('vps_autosync', every=SYNC_INTERVAL_SECONDS, stuck_after=1800)
         while True:
             time.sleep(SYNC_INTERVAL_SECONDS)
+            heartbeat.begin('vps_autosync')
             try:
                 self.sync_once()
             except Exception as e:
                 logger.error(f"[vps] autoSync cycle failed: {e}")
+                heartbeat.fail('vps_autosync', e)
+            heartbeat.end('vps_autosync')
 
     def sync_once(self):
         """Scan autoSync folders for the current connection; download new files."""
@@ -881,6 +885,7 @@ class VpsDownloader:
                     names = self._list_files(sftp, path)
                 except Exception as e:
                     logger.error(f"[vps] autoSync cannot list {path}: {e}")
+                    heartbeat.fail('vps_autosync', "A watched folder can't be opened on the VPS")
                     continue
                 with self._seen_lock:
                     first_sight = path not in self._seen
@@ -903,6 +908,7 @@ class VpsDownloader:
                     self.start_download(remote, size)
         except Exception as e:
             logger.error(f"[vps] autoSync connection failed: {e}")
+            heartbeat.fail('vps_autosync', e)
         finally:
             if client:
                 try:

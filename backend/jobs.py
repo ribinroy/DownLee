@@ -18,12 +18,15 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from backend import heartbeat
 from backend.database import get_db
 
 logger = logging.getLogger(__name__)
 
 SETTINGS_KEY = 'job_schedules'
 TICK_SECONDS = 30
+# A thumbnail sync over a big library runs for hours; past this it is stuck.
+JOB_LIMIT_SECONDS = 12 * 3600
 # Monday=0 .. Sunday=6, matching datetime.weekday().
 ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
 
@@ -489,13 +492,17 @@ class JobScheduler(threading.Thread):
         self._stop.set()
 
     def run(self):
+        heartbeat.register('job_scheduler', every=self.interval)
         # A moment's grace so the first tick doesn't race database init.
         time.sleep(5)
         while not self._stop.is_set():
+            heartbeat.begin('job_scheduler')
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the thread must survive
                 logger.warning("job scheduler tick failed: %s", e)
+                heartbeat.fail('job_scheduler', e)
+            heartbeat.end('job_scheduler')
             self._stop.wait(self.interval)
 
     def tick(self, now=None):
@@ -506,7 +513,8 @@ class JobScheduler(threading.Thread):
             logger.info("running scheduled job %s", job_id)
             print(f"⏰ Running scheduled job: {JOBS[job_id]['label']}")
             try:
-                run_job(job_id)
+                with heartbeat.doing('job_scheduler', JOBS[job_id]['label'], JOB_LIMIT_SECONDS):
+                    run_job(job_id)
             except Exception as e:  # noqa: BLE001 - one bad job must not stop the rest
                 logger.warning("scheduled job %s failed: %s", job_id, e)
                 print(f"⚠️  Scheduled job {job_id} failed: {e}")

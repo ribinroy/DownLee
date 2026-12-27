@@ -126,6 +126,13 @@ def auto_pull_since(sub: dict):
     return since if isinstance(since, (int, float)) and since > 0 else None
 
 
+def torrent_config_tag(sub: dict) -> str:
+    """Identifies the address and login of a client's config, not reversible."""
+    from backend.heartbeat import config_tag
+    sub = sub or {}
+    return config_tag(sub.get("url"), sub.get("username"), sub.get("password_enc"))
+
+
 def load_torrent_config(client):
     """Load a client's config with the password decrypted, plus a `client` key.
     Returns None when that client is not configured."""

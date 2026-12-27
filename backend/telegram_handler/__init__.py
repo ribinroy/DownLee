@@ -20,7 +20,7 @@ from backend.config import (
 from backend.database import get_db
 from backend.utils import human_readable_size, get_media_folder
 from backend.web_app import get_socketio
-from backend import metrics
+from backend import heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
 from backend.bandwidth import limiter
 
@@ -1378,6 +1378,7 @@ class TelegramDownloader:
                 await client.run_until_disconnected()
             except Exception as e:
                 logging.error(f"Telegram client error: {e}")
+                heartbeat.observe('telegram', e, secrets=[self.api_hash])
             self.authorized = False
             if not self._stopping:
                 await asyncio.sleep(2)

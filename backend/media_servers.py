@@ -49,6 +49,8 @@ import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
+from backend import heartbeat
+
 logger = logging.getLogger(__name__)
 
 KINDS = ('jellyfin', 'plex')
@@ -593,12 +595,18 @@ class RefreshWorker:
             job.due = job.due if job.paths else None
 
     def _loop(self):
+        # No `every`: it sleeps until something finishes
+        heartbeat.register('media_refresh', stuck_after=900)
         while True:
+            heartbeat.begin('media_refresh')
             try:
                 due = self.tick()
             except Exception as e:  # noqa: BLE001 - the thread must survive
                 logger.error(f"[media-servers] {type(e).__name__} while refreshing")
+                # Its type only: a foreign exception's text can quote the request
+                heartbeat.fail('media_refresh', f'Unexpected error ({type(e).__name__})')
                 due = time.monotonic() + DEBOUNCE_SECONDS
+            heartbeat.end('media_refresh')
             with self._cond:
                 # A note may have come in since tick() looked
                 nxt = self._next_due()
