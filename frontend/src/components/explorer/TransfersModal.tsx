@@ -331,9 +331,10 @@ function Stat({ label, value }: { label: string; value: string }) {
 }
 
 export function TransfersModal({
-  transfers, onClose, onOpenDest,
-}: { transfers: FileTransfer[]; onClose: () => void; onOpenDest: (path: string) => void }) {
-  const [picked, setPicked] = useState<string | null>(null);
+  transfers, onClose, onOpenDest, initialId = null,
+}: { transfers: FileTransfer[]; onClose: () => void; onOpenDest: (path: string) => void; initialId?: string | null }) {
+  // Opened from one job's ring, that job's tab comes first.
+  const [picked, setPicked] = useState<string | null>(initialId);
   // The picked tab, or - before a pick, or once it's dismissed - the first
   // running job, else the newest.
   const current = transfers.find(t => t.id === picked)

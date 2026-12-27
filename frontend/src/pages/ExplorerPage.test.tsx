@@ -29,8 +29,8 @@ vi.mock('../components/explorer/PropertiesModal', () => ({
     <div data-testid="properties" data-name={entry.name}><button onClick={onClose}>close-props</button></div>,
 }));
 vi.mock('../components/explorer/TransfersModal', () => ({
-  TransfersModal: ({ transfers, onClose, onOpenDest }: { transfers: files.FileTransfer[]; onClose: () => void; onOpenDest: (p: string) => void }) =>
-    <div data-testid="transfers" data-count={transfers.length}>
+  TransfersModal: ({ transfers, onClose, onOpenDest, initialId }: { transfers: files.FileTransfer[]; onClose: () => void; onOpenDest: (p: string) => void; initialId?: string | null }) =>
+    <div data-testid="transfers" data-count={transfers.length} data-initial={initialId ?? ''}>
       <button onClick={onClose}>close-transfers</button>
       <button onClick={() => onOpenDest(transfers[0].dest)}>open-dest</button>
     </div>,
@@ -92,6 +92,14 @@ const roots: files.FileRoot[] = [
   { path: '/mnt', label: 'disk', kind: 'disk', group: 'drive', note: null, device: null, fstype: null, usage: null, writable: true },
   { path: '/home/hs', label: 'Home', kind: 'home', group: 'folder', note: null, device: null, fstype: null, usage: null, writable: true },
 ];
+
+/** The progress dock's rings, by their label. */
+const dock = () => screen.queryByTestId('progress-dock');
+const ring = (name: string | RegExp) => within(screen.getByTestId('progress-dock')).getByRole('button', { name });
+const findRing = async (name: string | RegExp) => {
+  await screen.findByTestId('progress-dock');
+  return within(screen.getByTestId('progress-dock')).findByRole('button', { name });
+};
 
 function LocationSpy() {
   const loc = useLocation();
@@ -302,18 +310,47 @@ describe('ExplorerPage - click opens, press-and-hold selects', () => {
     }
   });
 
-  it('once something is selected, clicks toggle instead of opening', async () => {
+  it('a plain click opens even with something selected - a ctrl-click selection never traps the next click', async () => {
     await renderPage();
     fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    fireEvent.click(row(`${X}/Docs`), { ctrlKey: true });
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    fireEvent.click(row(`${X}/Docs`), { ctrlKey: true });
+    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    // A plain click on a folder goes into it, and the selection is left behind
+    fireEvent.click(row(`${X}/Docs`));
+    expect(decodedLoc()).toBe(`/files?path=${X}/Docs`);
+    expect(barHidden()).toBe(true);
+  });
+
+  it('a right-click selection does not trap the next click either', async () => {
+    await renderPage();
+    openMenu(`${X}/clip.mp4`);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(row(`${X}/photo.jpg`));
+    expect(screen.getByTestId('preview')).toHaveAttribute('data-name', 'photo.jpg');
+  });
+
+  it('after a press-and-hold, taps tick items off until the selection is empty', async () => {
+    await renderPage();
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(row(`${X}/clip.mp4`), { pointerType: 'touch', button: 0, clientX: 10, clientY: 10 });
+      act(() => { vi.advanceTimersByTime(450); });
+      fireEvent.pointerUp(row(`${X}/clip.mp4`));
+      fireEvent.click(row(`${X}/clip.mp4`));
+    } finally {
+      vi.useRealTimers();
+    }
     expect(screen.getByText('1 selected')).toBeInTheDocument();
     fireEvent.click(row(`${X}/Docs`));
     expect(screen.getByText('2 selected')).toBeInTheDocument();
     expect(decodedLoc()).toBe(`/files?path=${X}`);
     fireEvent.click(row(`${X}/Docs`));
-    expect(screen.getByText('1 selected')).toBeInTheDocument();
     fireEvent.click(row(`${X}/clip.mp4`));
     expect(barHidden()).toBe(true);
-    // Out of selection mode: a click opens again
+    // Out of selection mode: a tap opens again
     fireEvent.click(row(`${X}/photo.jpg`));
     expect(screen.getByTestId('preview')).toBeInTheDocument();
   });
@@ -412,7 +449,7 @@ describe('ExplorerPage - clipboard', () => {
     expect(files.transferPaths).not.toHaveBeenCalled();
   });
 
-  it('a paste the server is still working on hands over to the transfers bar', async () => {
+  it('a paste the server is still working on hands over to a progress ring', async () => {
     const running = job({ id: 'j9', move: true, paths: [`${X}/clip.mp4`], dest: `${X}/Docs` });
     vi.mocked(files.transferPaths).mockResolvedValue({ results: [], errors: [], job: running, running: true });
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [running] });
@@ -422,8 +459,8 @@ describe('ExplorerPage - clipboard', () => {
     ctrl('v');
     await waitFor(() => expect(files.transferPaths).toHaveBeenCalled());
     expect(screen.queryByText('1 item(s) ready to move')).toBeNull();
-    expect(await screen.findByText('Moving clip.mp4 to Docs')).toBeInTheDocument();
-    expect(screen.getByText('25%')).toBeInTheDocument();
+    const r = await findRing('Moving clip.mp4 to Docs - 25%');
+    expect(r).toHaveTextContent('25%');
     expect(files.ackTransfers).not.toHaveBeenCalled();
   });
 });
@@ -499,7 +536,7 @@ describe('ExplorerPage - rename and new folder', () => {
 // --- delete -----------------------------------------------------------------
 
 describe('ExplorerPage - delete', () => {
-  it('Delete asks before moving to the trash, says so in the bar while it runs, then toasts', async () => {
+  it('Delete asks before moving to the trash, shows a spinning ring while it runs, then toasts', async () => {
     const pending = deferred<files.FileOpResponse>();
     vi.mocked(files.deletePaths).mockReturnValue(pending.promise);
     await renderPage();
@@ -510,17 +547,47 @@ describe('ExplorerPage - delete', () => {
     expect(screen.getByText('2 item(s) will be moved to .downlee-trash on the same disk, where you can still recover them.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }));
     await waitFor(() => expect(files.deletePaths).toHaveBeenCalledWith([`${X}/clip.mp4`, `${X}/notes.txt`], false));
-    expect(screen.getByRole('status')).toHaveTextContent('Moving 2 item(s) to the trash…');
-    expect(within(bar()).queryByText('2 selected')).toBeNull();
-    expect(barHidden()).toBe(false);
-    // A second delete is refused while one runs
+    // The ring takes over: the selection (and its bar) is gone at once
+    const r = ring('Moving 2 items to the trash');
+    expect(barHidden()).toBe(true);
+    // Clicking it expands the details: what is being deleted, and how
+    fireEvent.click(r);
+    const card = screen.getByRole('dialog', { name: 'Moving 2 items to the trash' });
+    expect(card).toHaveTextContent('Recoverable from the trash folder on this disk');
+    expect(within(card).getByText('clip.mp4')).toBeInTheDocument();
+    expect(within(card).getByText('notes.txt')).toBeInTheDocument();
+    fireEvent.click(r);
+    expect(screen.queryByRole('dialog', { name: 'Moving 2 items to the trash' })).toBeNull();
+    // The same items again are not sent a second time while that runs
+    fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
     key('Delete');
-    expect(screen.queryByText('Move to trash?')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }));
+    expect(files.deletePaths).toHaveBeenCalledTimes(1);
     await act(async () => { pending.resolve({ results: [{ path: `${X}/clip.mp4`, trashed: true }, { path: `${X}/notes.txt`, trashed: true }], errors: [] }); });
     await waitFor(() => expect(toasts.titles()).toEqual(['Moved to trash']));
     expect(toasts.toasts[0].message).toBe('2 item(s), in the trash folder on this disk');
-    expect(barHidden()).toBe(true);
+    expect(dock()).toBeNull();
     expect(row(`${X}/clip.mp4`)).not.toHaveClass('bg-cyan-500/15');
+  });
+
+  it('several deletes run side by side, a ring each', async () => {
+    const first = deferred<files.FileOpResponse>();
+    const second = deferred<files.FileOpResponse>();
+    vi.mocked(files.deletePaths).mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await renderPage();
+    fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
+    key('Delete');
+    fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }));
+    fireEvent.click(row(`${X}/notes.txt`), { ctrlKey: true });
+    key('Delete', { shiftKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
+    expect(ring('Moving clip.mp4 to the trash')).toBeInTheDocument();
+    expect(ring('Deleting notes.txt')).toBeInTheDocument();
+    await act(async () => { first.resolve({ results: [{ path: `${X}/clip.mp4`, trashed: true }], errors: [] }); });
+    await waitFor(() => expect(within(dock()!).queryByRole('button', { name: 'Moving clip.mp4 to the trash' })).toBeNull());
+    expect(ring('Deleting notes.txt')).toBeInTheDocument();
+    await act(async () => { second.resolve({ results: [{ path: `${X}/notes.txt` }], errors: [] }); });
+    await waitFor(() => expect(dock()).toBeNull());
   });
 
   it('Shift+Delete deletes for good, with its own wording', async () => {
@@ -569,9 +636,8 @@ describe('ExplorerPage - delete', () => {
       fireEvent.click(row(`${X}/clip.mp4`), { ctrlKey: true });
       key('Delete');
       fireEvent.click(screen.getByRole('button', { name: 'Move to trash' }));
-      expect(screen.getByRole('status')).toBeInTheDocument();
-      await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
-      key('Escape');
+      expect(dock()).not.toBeNull();
+      await waitFor(() => expect(dock()).toBeNull());
     };
     await run();
     expect(toasts.toasts[0]).toMatchObject({ type: 'error', title: 'Delete failed for 1 item(s)', message: 'Permission denied' });
@@ -579,7 +645,6 @@ describe('ExplorerPage - delete', () => {
     expect(toasts.toasts[1]).toMatchObject({ type: 'warning', title: 'Partly deleted: Docs', message: '3 left (1 more item(s) had errors)' });
     await run();
     expect(toasts.toasts[2]).toMatchObject({ type: 'error', title: 'Delete failed', message: 'Network down' });
-    // A thrown delete keeps the selection (the Escape above cleared it); a reported one drops it
     expect(files.deletePaths).toHaveBeenCalledTimes(3);
   });
 });
@@ -620,7 +685,7 @@ describe('ExplorerPage - the VPS as a drive', () => {
     fireEvent.click(del);
     expect(screen.getByText('Delete on the VPS?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Delete forever' }));
-    expect(screen.getByRole('status')).toHaveTextContent('Deleting 1 item(s)…');
+    expect(ring('Deleting far.mkv on the VPS')).toBeInTheDocument();
     await waitFor(() => expect(files.deletePaths).toHaveBeenCalledWith([`${VPS}/far.mkv`], true));
     await waitFor(() => expect(toasts.titles()).toEqual(['Deleted']));
   });
@@ -714,50 +779,53 @@ describe('ExplorerPage - context menu', () => {
   });
 });
 
-// --- transfers bar ----------------------------------------------------------
+// --- progress dock ---------------------------------------------------------
 
-describe('ExplorerPage - the transfers bar', () => {
-  it('shows a running job with its progress; clicking it opens the details, whose destination link navigates', async () => {
+describe('ExplorerPage - the progress dock', () => {
+  it('a running job is a ring with its percentage; clicking it opens its details, whose destination link navigates', async () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [job({ dest: `${X}/Docs` })] });
     await renderPage();
-    const pill = await screen.findByTitle('Show details');
-    expect(pill).toHaveTextContent('Copying Movies to Docs');
-    expect(pill).toHaveTextContent('25%');
-    fireEvent.click(pill);
+    const r = await findRing('Copying Movies to Docs - 25%');
+    expect(r).toHaveTextContent('25%');
+    expect(barHidden()).toBe(true);
+    fireEvent.click(r);
     expect(screen.getByTestId('transfers')).toHaveAttribute('data-count', '1');
+    expect(screen.getByTestId('transfers')).toHaveAttribute('data-initial', 'j1');
     fireEvent.click(screen.getByRole('button', { name: 'open-dest' }));
     expect(screen.queryByTestId('transfers')).toBeNull();
     await screen.findByText('This folder is empty');
     expect(decodedLoc()).toBe(`/files?path=${X}/Docs`);
   });
 
-  it('several running jobs are counted, with the finished ones alongside', async () => {
+  it('several jobs are a ring each, in one row; each opens the details on its own tab', async () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [
-      job({ id: 'a' }), job({ id: 'b', total_bytes: 0, items_total: 2, items_done: 1 }), job({ id: 'c', status: 'done', finished_at: 200 }),
+      job({ id: 'a' }), job({ id: 'b', move: true, total_bytes: 0, items_total: 2, items_done: 1 }), job({ id: 'c', status: 'done', finished_at: 200 }),
     ] });
     await renderPage();
-    const pill = await screen.findByTitle('Show details');
-    expect(pill).toHaveTextContent('2 transfers');
-    expect(pill).toHaveTextContent('· 1 finished');
+    await findRing('Copying Movies to Films - 25%');
+    const rings = within(dock()!).getAllByRole('button');
+    expect(rings.map(b => b.getAttribute('aria-label'))).toEqual([
+      'Copying Movies to Films - 25%', 'Moving Movies to Films - 50%', 'Copied Movies to Films',
+    ]);
+    expect(dock()).toHaveClass('flex-row-reverse');
+    fireEvent.click(rings[1]);
+    expect(screen.getByTestId('transfers')).toHaveAttribute('data-initial', 'b');
   });
 
-  it('a job that ended while nobody watched stays in the bar until the details are opened', async () => {
+  it('a job that ended while nobody watched keeps its ring until the details are opened', async () => {
     const ended = job({ status: 'partial', finished_at: 200 });
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [ended] });
-    // The server marks the job once it is acknowledged, and the next poll says so
     vi.mocked(files.ackTransfers).mockImplementation(async () => {
       vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [{ ...ended, acknowledged: true }] });
       return { acknowledged: 1 };
     });
     const { unmount } = await renderPage();
-    const pill = await screen.findByTitle('Show details');
-    expect(pill).toHaveTextContent('Copied Movies to Films');
-    expect(pill.querySelector('.text-yellow-400')).not.toBeNull();
-    fireEvent.click(pill);
+    const r = await findRing('Copied Movies to Films');
+    expect(r.querySelector('.text-yellow-400')).not.toBeNull();
+    fireEvent.click(r);
     await waitFor(() => expect(files.ackTransfers).toHaveBeenCalledWith(['j1'], expect.anything()));
     fireEvent.click(screen.getByRole('button', { name: 'close-transfers' }));
-    // Dropped from the bar once the ack's refetch lands
-    await waitFor(() => expect(barHidden()).toBe(true));
+    await waitFor(() => expect(dock()).toBeNull());
     unmount();
     // Already acknowledged by another page: not shown at all
     vi.mocked(files.ackTransfers).mockClear();
@@ -765,15 +833,14 @@ describe('ExplorerPage - the transfers bar', () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [job({ id: 'z', status: 'done', finished_at: 200, acknowledged: true })] });
     await renderPage();
     await waitFor(() => expect(files.fetchTransfers).toHaveBeenCalled());
-    expect(barHidden()).toBe(true);
-    expect(screen.queryByTitle('Show details')).toBeNull();
+    expect(dock()).toBeNull();
     expect(files.ackTransfers).not.toHaveBeenCalled();
   });
 
-  it('a job seen running is toasted when it finishes - the toast opens the details - and the listing is re-read', async () => {
+  it('a job seen running is toasted when it finishes - the toast opens its details - and the listing is re-read', async () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [job()] });
     const { client } = await renderPage();
-    await screen.findByTitle('Show details');
+    await findRing(/Copying Movies/);
     const listCalls = vi.mocked(files.listFiles).mock.calls.length;
     act(() => { client.setQueryData(qk.fileTransfers(), { transfers: [job({ status: 'done', finished_at: 160, done_bytes: 4000, done_files: 3 })] }); });
     await waitFor(() => expect(toasts.titles()).toEqual(['Copied Movies to Films']));
@@ -781,13 +848,13 @@ describe('ExplorerPage - the transfers bar', () => {
     expect(files.ackTransfers).toHaveBeenCalledWith(['j1'], expect.anything());
     await waitFor(() => expect(vi.mocked(files.listFiles).mock.calls.length).toBeGreaterThan(listCalls));
     act(() => { toasts.toasts[0].onClick?.(); });
-    expect(screen.getByTestId('transfers')).toBeInTheDocument();
+    expect(screen.getByTestId('transfers')).toHaveAttribute('data-initial', 'j1');
   });
 
   it('a cancelled move, a failed copy and a partial one each get their own toast', async () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [job({ id: 'a', move: true }), job({ id: 'b' }), job({ id: 'c' })] });
     const { client } = await renderPage();
-    await screen.findByTitle('Show details');
+    await findRing(/Moving Movies/);
     act(() => {
       client.setQueryData(qk.fileTransfers(), { transfers: [
         job({ id: 'a', move: true, status: 'cancelled', finished_at: 1 }),
@@ -804,8 +871,8 @@ describe('ExplorerPage - the transfers bar', () => {
   it('a paused job shows the pause marker', async () => {
     vi.mocked(files.fetchTransfers).mockResolvedValue({ transfers: [job({ status: 'paused' })] });
     await renderPage();
-    const pill = await screen.findByTitle('Show details');
-    expect(pill.querySelector('.text-amber-400')).not.toBeNull();
+    const r = await findRing(/Copying Movies/);
+    expect(r.querySelector('.text-amber-400')).not.toBeNull();
   });
 });
 

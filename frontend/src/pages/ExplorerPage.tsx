@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import {
   FolderOpen, Loader2, X, Download, Copy, Scissors, ClipboardPaste,
   Pencil, Trash2, Info, Eye, Link as LinkIcon, CheckSquare, HardDrive, Search, Menu,
-  CheckCircle, AlertCircle, Pause,
 } from 'lucide-react';
 import { notify, useErrorToast } from '../lib/notify';
 import { useLayoutContext } from '../components/Layout';
@@ -14,6 +13,7 @@ import { FileContextMenu, type MenuItem } from '../components/explorer/FileConte
 import { FilePreviewModal } from '../components/explorer/FilePreviewModal';
 import { PropertiesModal } from '../components/explorer/PropertiesModal';
 import { TransfersModal } from '../components/explorer/TransfersModal';
+import { ProgressDock, type DeleteOp } from '../components/explorer/ProgressDock';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   useFileRoots, useFileList, useFileSearch, useCreateFolder, useRenamePath,
@@ -21,7 +21,7 @@ import {
 } from '../hooks/useFiles';
 import {
   getFileDownloadUrl, type FileEntry, type FileOpResponse, type FileTransfer, isRemotePath,
-  isTransferActive, transferPercent, transferTitle,
+  isTransferActive, transferTitle,
 } from '../api/files';
 import { useQueryClient } from '@tanstack/react-query';
 import { formatBytes } from '../utils/format';
@@ -99,19 +99,18 @@ export function ExplorerPage() {
   const createFolder = useCreateFolder();
   const renameMut = useRenamePath();
   const deleteMut = useDeletePaths();
-  // A delete is one request with no progress of its own, so the page says it
-  // is running and refuses a second one on top of it.
-  // Shown in the floating bar while a delete runs. Its own state rather than
-  // the mutation's: it is cleared in the same render as the selection, so the
-  // bar fades out from "Deleting…" instead of flashing back to "N selected".
-  const [deletingLabel, setDeletingLabel] = useState<string | null>(null);
-  const deleting = deleteMut.isPending || deletingLabel !== null;
+  // Deletes in flight, each a ring in the progress dock. A delete is one
+  // request with no progress of its own; several can run at once, but a path
+  // already being deleted is never sent again.
+  const [deletes, setDeletes] = useState<DeleteOp[]>([]);
+  const deleteSeq = useRef(0);
+  const deletingPaths = useMemo(() => new Set(deletes.flatMap(d => d.paths)), [deletes]);
   const transferMut = useTransferPaths();
   const uploadMut = useUploadFiles();
   const qc = useQueryClient();
 
-  // Copies and moves run on the server as background jobs; the floating bar
-  // shows the running ones and opens their details on click.
+  // Copies and moves run on the server as background jobs; the progress dock
+  // shows each as a ring and opens its details on click.
   const transfersQuery = useFileTransfers();
   const transfers = useMemo(() => transfersQuery.data?.transfers ?? [], [transfersQuery.data]);
   const { mutate: ackTransfers } = useAckTransfers();
@@ -124,14 +123,15 @@ export function ExplorerPage() {
     fresh.forEach(id => shownRef.current.add(id));
     ackTransfers(fresh);
   }, [ackTransfers]);
-  // The bar holds running jobs plus finished ones no page has shown yet - a
+  // The dock holds running jobs plus finished ones no page has shown yet - a
   // copy that ended while the tab was closed or reloading still says so.
-  const barJobs = useMemo(
+  const dockJobs = useMemo(
     () => transfers.filter(t => isTransferActive(t) || (!t.acknowledged && !shownRef.current.has(t.id))),
     [transfers]);
-  const [transfersOpen, setTransfersOpen] = useState(false);
-  const openTransfers = useCallback(() => {
-    setTransfersOpen(true);
+  // false = closed, else the job to show first (null: the modal picks).
+  const [transfersOpen, setTransfersOpen] = useState<false | string | null>(false);
+  const openTransfers = useCallback((id: string | null = null) => {
+    setTransfersOpen(id);
     acknowledge(transfers.filter(t => !isTransferActive(t) && !t.acknowledged).map(t => t.id));
   }, [transfers, acknowledge]);
 
@@ -190,8 +190,7 @@ export function ExplorerPage() {
   const barRef = useRef<HTMLDivElement>(null);
   const listBoxRef = useRef<HTMLDivElement>(null);
   const [barHeight, setBarHeight] = useState(0);
-  const barShown = selectedEntries.length > 0 || !!clipboard || deletingLabel !== null
-    || barJobs.length > 0;
+  const barShown = selectedEntries.length > 0 || !!clipboard;
   useEffect(() => {
     const el = barRef.current;
     if (!el) return;
@@ -203,23 +202,12 @@ export function ExplorerPage() {
   // The bar stays mounted so it can animate out. While it does, it keeps
   // showing what it last held - otherwise clearing the selection would empty
   // it mid-fade. (State adjusted during render, React's derived-state pattern.)
-  const [barSnapshot, setBarSnapshot] = useState({ entries: selectedEntries, clipboard, deletingLabel, barJobs });
-  if (barShown && (barSnapshot.entries !== selectedEntries || barSnapshot.clipboard !== clipboard
-      || barSnapshot.deletingLabel !== deletingLabel || barSnapshot.barJobs !== barJobs)) {
-    setBarSnapshot({ entries: selectedEntries, clipboard, deletingLabel, barJobs });
+  const [barSnapshot, setBarSnapshot] = useState({ entries: selectedEntries, clipboard });
+  if (barShown && (barSnapshot.entries !== selectedEntries || barSnapshot.clipboard !== clipboard)) {
+    setBarSnapshot({ entries: selectedEntries, clipboard });
   }
   const barEntries = barShown ? selectedEntries : barSnapshot.entries;
   const barClipboard = barShown ? clipboard : barSnapshot.clipboard;
-  const barDeleting = barShown ? deletingLabel : barSnapshot.deletingLabel;
-  const barTransfers = barShown ? barJobs : barSnapshot.barJobs;
-  const barRunning = useMemo(() => barTransfers.filter(isTransferActive), [barTransfers]);
-  const barFinished = barTransfers.length - barRunning.length;
-  const barTransferPct = useMemo(() => {
-    const total = barRunning.reduce((n, t) => n + t.total_bytes, 0);
-    if (total > 0) return (barRunning.reduce((n, t) => n + t.done_bytes, 0) / total) * 100;
-    return barRunning.length ? barRunning.reduce((n, t) => n + transferPercent(t), 0) / barRunning.length : 0;
-  }, [barRunning]);
-  const barFinishedBad = barTransfers.some(t => t.status === 'failed' || t.status === 'partial');
   const barSize = barEntries.reduce((sum, e) => sum + e.size, 0);
   const barRemote = barEntries.length > 0 && barEntries.every(e => e.remote);
 
@@ -257,10 +245,13 @@ export function ExplorerPage() {
   };
 
   /**
-   * A plain click opens. Selection is the deliberate gesture: press and hold,
-   * or ctrl/shift-click with a mouse. Once anything is selected the list is in
-   * selection mode, so further clicks tick items off instead of navigating
-   * away mid-selection.
+   * A plain click opens - always, even with something selected: a selection
+   * left behind by a right-click, a rename or a ?select= link must not turn
+   * the next click on a folder into a tick. Selecting is the deliberate
+   * gesture: ctrl/cmd-click (shift for a range) with a mouse, or press and
+   * hold on a touch screen. Only a selection started by a hold puts the list
+   * in tap-to-tick mode - a phone has no ctrl key - and that ends once the
+   * selection is empty again.
    */
   const handleActivate = (entry: FileEntry, e: MouseEvent) => {
     if (e.shiftKey && anchorRef.current) {
@@ -272,14 +263,19 @@ export function ExplorerPage() {
         return;
       }
     }
-    if (e.ctrlKey || e.metaKey || selected.size > 0) {
+    if (e.ctrlKey || e.metaKey || (holdModeRef.current && selected.size > 0)) {
       toggle(entry);
       return;
     }
     open(entry);
   };
 
-  const handleLongPress = (entry: FileEntry) => toggle(entry);
+  const holdModeRef = useRef(false);
+  if (selected.size === 0) holdModeRef.current = false;
+  const handleLongPress = (entry: FileEntry) => {
+    holdModeRef.current = true;
+    toggle(entry);
+  };
 
   const open = useCallback((entry: FileEntry) => {
     if (entry.is_dir) return navigate(entry.path);
@@ -320,30 +316,36 @@ export function ExplorerPage() {
   };
 
   const runDelete = async () => {
-    if (!confirmDelete || deleting) return;
-    const { entries, permanent } = confirmDelete;
+    if (!confirmDelete) return;
+    const { entries: picked, permanent } = confirmDelete;
     setConfirmDelete(null);
-    setDeletingLabel(permanent
-      ? `Deleting ${entries.length} item(s)…`
-      : `Moving ${entries.length} item(s) to the trash…`);
+    const entries = picked.filter(e => !deletingPaths.has(e.path));
+    setSelected(new Set());
+    if (!entries.length) return;
+    const op: DeleteOp = {
+      id: ++deleteSeq.current, paths: entries.map(e => e.path), permanent,
+      remote: entries.every(e => e.remote), startedAt: Date.now(),
+    };
+    // The ring takes over from the selection at once, so the bar is free for
+    // the next thing while this one runs.
+    setDeletes(d => [...d, op]);
     try {
-      const res = await deleteMut.mutateAsync({ paths: entries.map(e => e.path), permanent });
+      const res = await deleteMut.mutateAsync({ paths: op.paths, permanent });
       if (reportErrors(res, 'Delete')) {
         notify(!permanent && !res.permanent
           ? { type: 'success', title: 'Moved to trash', message: `${entries.length} item(s), in the trash folder on this disk` }
           : { type: 'success', title: 'Deleted', message: `${entries.length} item(s)` });
       }
-      setSelected(new Set());
     } catch (e) {
       notify({ type: 'error', title: 'Delete failed', message: (e as Error).message, duration: 7000 });
     } finally {
-      setDeletingLabel(null);
+      setDeletes(d => d.filter(x => x.id !== op.id));
     }
   };
 
   const reportTransfer = useCallback((t: FileTransfer) => {
     acknowledge([t.id]);
-    const openDetails = () => setTransfersOpen(true);
+    const openDetails = () => setTransfersOpen(t.id);
     const title = transferTitle(t);
     if (t.status === 'cancelled') {
       notify({ type: 'warning', title: `${t.move ? 'Move' : 'Copy'} cancelled`, message: title, onClick: openDetails });
@@ -503,7 +505,7 @@ export function ExplorerPage() {
       items.push({
         label: 'Move to trash', icon: <Trash2 className="w-4 h-4" />, danger: true, separated: single ? false : true,
         onClick: () => setConfirmDelete({ entries: targets, permanent: false }),
-        disabled: !writable || deleting,
+        disabled: !writable,
       });
     }
     items.push({
@@ -512,7 +514,7 @@ export function ExplorerPage() {
       label: remote ? 'Delete on the VPS' : 'Delete permanently',
       icon: <Trash2 className="w-4 h-4" />, danger: true, separated: remote,
       onClick: () => setConfirmDelete({ entries: targets, permanent: true }),
-      disabled: (!remote && !writable) || deleting,
+      disabled: !remote && !writable,
     });
 
     if (single) {
@@ -553,7 +555,7 @@ export function ExplorerPage() {
       } else if (e.key === 'F2' && selectedEntries.length === 1 && writable) {
         e.preventDefault();
         setRenaming(selectedEntries[0].path);
-      } else if (e.key === 'Delete' && selectedEntries.length && writable && !deleting) {
+      } else if (e.key === 'Delete' && selectedEntries.length && writable) {
         setConfirmDelete({ entries: selectedEntries, permanent: e.shiftKey });
       } else if (e.key === 'Escape') {
         if (placesOpen) setPlacesOpen(false);
@@ -725,13 +727,7 @@ export function ExplorerPage() {
                   barShown ? 'pointer-events-auto opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-4 scale-95'
                 }`}
               >
-                {barDeleting && (
-                  <span className="flex items-center gap-2 text-sm text-slate-300" role="status">
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0 text-cyan-400" />
-                    {barDeleting}
-                  </span>
-                )}
-                {!barDeleting && barEntries.length > 0 && (
+                {barEntries.length > 0 && (
                   <>
                     <span className="text-sm text-slate-300">
                       {barEntries.length} selected
@@ -753,12 +749,9 @@ export function ExplorerPage() {
                         </button>
                         <button
                           onClick={() => setConfirmDelete({ entries: barEntries, permanent: false })}
-                          disabled={deleting}
-                          className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg bg-red-500/15 text-red-400 hover:bg-red-500/25 disabled:opacity-50 disabled:hover:bg-red-500/15 transition-colors"
+                          className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg bg-red-500/15 text-red-400 hover:bg-red-500/25 transition-colors"
                         >
-                          {deleting
-                            ? <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            : <Trash2 className="w-3.5 h-3.5" />}
+                          <Trash2 className="w-3.5 h-3.5" />
                           Trash
                         </button>
                       </>
@@ -768,7 +761,6 @@ export function ExplorerPage() {
                     {(writable || barRemote) && (
                       <button
                         onClick={() => setConfirmDelete({ entries: barEntries, permanent: true })}
-                        disabled={deleting}
                         title={barRemote ? 'Delete on the VPS (permanent)' : 'Delete permanently'}
                         className="flex items-center gap-1.5 text-xs px-2 py-1 rounded-lg bg-red-600/80 text-white hover:bg-red-500 disabled:opacity-50 disabled:hover:bg-red-600/80 transition-colors"
                       >
@@ -785,7 +777,7 @@ export function ExplorerPage() {
                   </>
                 )}
                 {barClipboard && (
-                  <div className={`flex items-center gap-2 ${barDeleting || barEntries.length > 0 ? 'border-slate-700 max-sm:basis-full max-sm:justify-center max-sm:pt-2 max-sm:border-t sm:pl-2 sm:border-l' : ''}`}>
+                  <div className={`flex items-center gap-2 ${barEntries.length > 0 ? 'border-slate-700 max-sm:basis-full max-sm:justify-center max-sm:pt-2 max-sm:border-t sm:pl-2 sm:border-l' : ''}`}>
                     <span className="text-xs text-slate-500">
                       {barClipboard.paths.length} item(s) ready to {barClipboard.move ? 'move' : 'copy'}
                     </span>
@@ -804,47 +796,20 @@ export function ExplorerPage() {
                     </button>
                   </div>
                 )}
-                {barTransfers.length > 0 && (
-                  <button
-                    onClick={openTransfers}
-                    title="Show details"
-                    className={`flex items-center gap-2 min-w-0 text-sm text-slate-300 hover:text-white transition-colors ${
-                      barDeleting || barEntries.length > 0 || barClipboard
-                        ? 'border-slate-700 max-sm:basis-full max-sm:justify-center max-sm:pt-2 max-sm:border-t sm:pl-2 sm:border-l' : ''
-                    }`}
-                  >
-                    {barRunning.length > 0 && barRunning.every(t => t.status === 'paused')
-                      ? <Pause className="w-4 h-4 shrink-0 text-amber-400" />
-                      : barRunning.length > 0
-                      ? <Loader2 className="w-4 h-4 animate-spin shrink-0 text-cyan-400" />
-                      : barFinishedBad
-                        ? <AlertCircle className="w-4 h-4 shrink-0 text-yellow-400" />
-                        : <CheckCircle className="w-4 h-4 shrink-0 text-green-400" />}
-                    <span className="truncate max-w-[14rem]" role="status">
-                      {barRunning.length > 0
-                        ? (barRunning.length === 1 ? transferTitle(barRunning[0]) : `${barRunning.length} transfers`)
-                        : (barFinished === 1 ? transferTitle(barTransfers[0]) : `${barFinished} transfers finished`)}
-                    </span>
-                    {barRunning.length > 0 && (
-                      <>
-                        <span className="w-16 h-1.5 shrink-0 rounded-full bg-slate-700 overflow-hidden">
-                          <span className="block h-full bg-cyan-500 transition-[width] duration-500" style={{ width: `${barTransferPct}%` }} />
-                        </span>
-                        <span className="text-xs text-slate-400 tabular-nums">{Math.floor(barTransferPct)}%</span>
-                        {barFinished > 0 && <span className="text-xs text-slate-500">· {barFinished} finished</span>}
-                      </>
-                    )}
-                  </button>
-                )}
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {transfersOpen && (
+      {/* Copies, moves and deletes as rings at the bottom right, beside the
+          app's + button; a ring opens its details. */}
+      <ProgressDock transfers={dockJobs} deletes={deletes} onOpenTransfer={openTransfers} />
+
+      {transfersOpen !== false && (
         <TransfersModal
           transfers={transfers}
+          initialId={transfersOpen}
           onClose={() => setTransfersOpen(false)}
           onOpenDest={path => { setTransfersOpen(false); navigate(path); }}
         />

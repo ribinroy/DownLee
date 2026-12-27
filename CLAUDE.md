@@ -127,7 +127,8 @@ Main Thread
 |        |- VpsSettings.tsx         # SSH connection, torrent client, watched folders
 |        |- FolderBrowser.tsx       # Reusable remote/local folder picker
 |        |- explorer/               # File explorer: Sidebar, Toolbar, FileList,
-|        |                          #   ContextMenu, PreviewModal, PropertiesModal
+|        |                          #   ContextMenu, PreviewModal, PropertiesModal,
+|        |                          #   ProgressDock (copy/move/delete rings, bottom right)
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
@@ -761,9 +762,13 @@ a pulled USB drive disappears from the sidebar.
   plain `rmtree` stopped at the first folder Plex or a torrent client owns and left half a
   folder behind with one opaque error, so instead everything removable goes and the
   result comes back `partial` with the count left and the blocking folders named
-  (parents' ENOTEMPTY is a consequence and isn't reported). While the request runs
-  the floating selection bar shows "Deleting…" / "Moving to the trash…" in place of
-  its buttons, and the delete actions are disabled. The bar carries both deletes -
+  (parents' ENOTEMPTY is a consequence and isn't reported). A delete hands over
+  to a **progress ring** at once (see the progress dock below): the selection is
+  cleared, so the bar is free again, and several deletes can run side by side - a
+  path already being deleted is filtered out of a second one rather than sent
+  twice. A delete has no progress of its own, so its ring spins; clicking it
+  expands a card naming what goes, how (trash / permanent / the VPS) and for how
+  long it has run. The bar carries both deletes -
   Trash and a solid red Delete (permanent; "Delete on VPS" for a VPS selection,
   which has no trash). The trash path is reported by `/api/files/list` (only once it
   exists) and linked in the sidebar.
@@ -816,10 +821,15 @@ a pulled USB drive disappears from the sidebar.
     finish, gets a finished job back inline, or opens the details modal - so a
     copy that ended while no tab was watching still shows up on the next load.
   - UI: `useFileTransfers()` polls every 1s while a job runs. Running jobs and
-    unacknowledged finished ones sit in the explorer's floating bar as one
-    pill (spinner, title, aggregate bar, %); clicking it opens
-    `TransfersModal` - **one tab per job** when there are several (status icon
-    + %, defaulting to the first running one), and for the selected job: bytes
+    unacknowledged finished ones are **rings in the progress dock**
+    (`components/explorer/ProgressDock.tsx`): fixed at the bottom right, in a
+    row that grows leftwards from the app's + button (`flex-row-reverse`,
+    wrapping upwards on a narrow screen) - one ring per job and per delete,
+    filled to the job's %, with the % (or a pause / check / warning icon) in
+    the middle and a copy / move / trash badge. Clicking a job's ring opens
+    `TransfersModal` on **that job's tab** (`initialId`) - **one tab per job**
+    when there are several (status icon + %, else defaulting to the first
+    running one), and for the selected job: bytes
     done/total, files, speed, time left, the file being written with its own
     bar, per-item errors, Cancel / dismiss, a link to the destination, and the
     **file list** - every planned file with its state (copying first, then
@@ -954,11 +964,16 @@ a pulled USB drive disappears from the sidebar.
   the padding transitions with it, and a list scrolled to the bottom is held there
   while the padding grows so the last rows ride up above the bar. The current directory lives in the URL
   (`/files?path=...`), so browser back/forward is the explorer's history.
-  **Click opens; press-and-hold selects** (`useRowPress` in `FileList.tsx`, 450 ms,
-  cancelled by any real pointer movement, and it swallows the `click` that follows
-  the hold). Once anything is selected the list is in selection mode, so further
-  clicks toggle items rather than navigating away mid-selection; ctrl-click and
-  shift-click still select directly with a mouse. Everything else is desktop
+  **A plain click always opens; ctrl/⌘-click selects** (shift-click for a range),
+  even with something already selected - a selection left by a right-click, a
+  rename or a `?select=` link used to put the list in "selection mode", so the
+  next click on a folder ticked it instead of going in. On touch, **press-and-hold
+  selects** (`useRowPress` in `FileList.tsx`, 450 ms, cancelled by any real pointer
+  movement, and it swallows the `click` that follows the hold), and only a
+  selection *started by a hold* makes further taps tick items off
+  (`holdModeRef`, cleared once the selection is empty) - a phone has no ctrl key.
+  Rows and grid cells highlight on hover (a cyan edge / border) and use a pointer
+  cursor, since a click opens them. Everything else is desktop
   standard: right-click menu, F2 rename, Delete to trash (Shift+Delete permanent),
   Ctrl+A/C/X/V, Enter to open, Backspace for up, drag-and-drop upload. On coarse
   pointers the native contextmenu is suppressed (the hold is the select gesture)
@@ -1382,9 +1397,10 @@ calls `logsafe.install(LOG_FILE)`.
   bar or button over the content, not a new row that shoves the list down and
   leaves an empty band when it disappears. If a floating surface already exists
   on the page, put the new state *inside* it rather than adding a second one.
-  Examples: the file explorer's selection bar (selection, clipboard and delete
-  progress all share one pill) and the downloads page's queue button (the
-  running/total count, with the details in a modal).
+  Examples: the file explorer's selection bar (selection and clipboard share
+  one pill), its progress dock (copies, moves and deletes as rings beside the +
+  button, details on click) and the queue button (the running/total count,
+  with the details in a modal).
   - **The content clears it instead of hiding under it.** The scrolling list
     pads its end by the floating element's measured height (a ResizeObserver
     into a CSS variable, since it can wrap to two lines on a phone), so the

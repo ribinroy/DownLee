@@ -72,7 +72,7 @@ const coarsePointer = typeof window !== 'undefined'
   && !!window.matchMedia?.('(pointer: coarse)').matches;
 
 /**
- * Click opens, press-and-hold selects.
+ * Click opens, press-and-hold selects (ctrl/shift-click too, in the page).
  *
  * The hold has to swallow the `click` the browser fires on release, or every
  * selection would immediately open what it just selected. Any real movement
@@ -194,8 +194,10 @@ function ListView({
                 e.stopPropagation();
                 if (!coarsePointer) onContext(entry, e.clientX, e.clientY);
               }}
-              className={`flex items-center gap-3 px-3 py-2 cursor-default select-none transition-colors ${
-                isSelected ? 'bg-cyan-500/15' : 'hover:bg-slate-800/50'
+              className={`flex items-center gap-3 px-3 py-2 cursor-pointer select-none transition-colors ${
+                isSelected
+                  ? 'bg-cyan-500/15 hover:bg-cyan-500/25'
+                  : 'hover:bg-slate-700/60 hover:shadow-[inset_3px_0_0_rgb(6_182_212/0.7)]'
               }`}
             >
               <EntryIcon entry={entry} />
@@ -436,10 +438,10 @@ function GridView({
               e.stopPropagation();
               if (!coarsePointer) onContext(entry, e.clientX, e.clientY);
             }}
-            className={`rounded-xl border p-2 cursor-default select-none transition-colors ${
+            className={`rounded-xl border p-2 cursor-pointer select-none transition-colors ${
               isSelected
-                ? 'border-cyan-500/60 bg-cyan-500/10'
-                : 'border-slate-700/50 bg-slate-800/30 hover:bg-slate-800/60'
+                ? 'border-cyan-500/60 bg-cyan-500/10 hover:bg-cyan-500/20'
+                : 'border-slate-700/50 bg-slate-800/30 hover:bg-slate-700/60 hover:border-cyan-500/50'
             }`}
           >
             <div className="thumb-cell relative aspect-square rounded-lg bg-slate-900/60 flex items-center justify-center overflow-hidden mb-2">
