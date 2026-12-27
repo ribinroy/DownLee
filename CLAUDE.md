@@ -1529,16 +1529,23 @@ reloads or rewinds. The browser's native controls are never shown.
   button shown only when `navigator.xr.isSessionSupported('immersive-vr')`
   resolves true. Drag (OrbitControls) outside a session, head tracking inside.
 - **Looking around by moving the phone** (`utils/gyro.ts`, pure quaternion maths;
-  wired in `VRVideoPlayer`, reported through `onGyro` like `onXr`): a toggle in
-  the **top** bar (the phone's bottom row is full), off on every open, VR
-  projections only. The view is `base` x the device's rotation. `base` is taken
-  at the first reading so the picture stays where it is, however the phone is
-  held (lying down too); a drag changes `base`. OrbitControls is disabled
-  meanwhile, and on switching off gets the view back through the camera's
-  position, which levels the horizon - so off and on again re-centres. Browsers
-  give the sensor **only over HTTPS** (or localhost): over plain HTTP there is no
-  button. Android/desktop show it once a real reading arrives; iOS can't be
-  probed, so there it shows on any touch device and the tap asks permission.
+  wired in `VRVideoPlayer`, reported through `onGyro` like `onXr`). **On by itself
+  on a touch device** for every VR projection, in the page as in fullscreen; the
+  button in the **top** bar (the phone's bottom row is full) switches it off,
+  remembered per browser (`downlee:gyro`). Elsewhere it starts off.
+  - **The sensor only runs while a VR video plays** (`sensorWanted`; battery):
+    not for a flat one, not on pause, not in a headset session. On pause the view
+    stays and can be dragged. A restarted sensor has a new compass direction, so
+    `resumeAnchor()` keeps the view's.
+  - The view is `base` x the device's rotation. `base` is taken at the first
+    reading, so the picture stays where it is however the phone is held; a drag
+    changes `base`. OrbitControls is off from that reading on, and gets the view
+    back through the camera's position, which levels the horizon - so off and on
+    again re-centres.
+  - Browsers give the sensor **only over HTTPS** (or localhost): over plain HTTP
+    there is no button. Android/desktop show it once a real reading arrives; iOS
+    can't be probed, so there it shows on any touch device and needs a tap for
+    permission.
 - **Details (i)**: a button in the bar (shown when the player has a `subtitles`
   source - a download id or an explorer path, the same thing the details are
   probed from) opens `VideoInfoPanel`: the summary line ("4K · HEVC 10-bit

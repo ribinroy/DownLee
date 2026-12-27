@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { allowGyro, anchor, detectGyro, deviceRotation, dragAnchor, inverse, multiply, rotate, rotation, type Quat } from './gyro';
+import { allowGyro, anchor, detectGyro, deviceRotation, dragAnchor, inverse, multiply, resumeAnchor, rotate, rotation, type Quat } from './gyro';
 
 const close = (a: number[], b: number[]) => a.forEach((n, i) => expect(n).toBeCloseTo(b[i], 5));
 const forward = (q: Quat) => rotate(q, [0, 0, -1]);
 const up = (q: Quat) => rotate(q, [0, 1, 0]);
+// q and -q are the same rotation, so compare where they look
+const sameView = (a: Quat, b: Quat) => { close(forward(a), forward(b)); close(up(a), up(b)); };
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -34,6 +36,18 @@ describe('anchoring', () => {
       const device = deviceRotation(reading[0], reading[1], reading[2], 0);
       close(multiply(anchor(view, device), device), view);
     }
+  });
+
+  it('a sensor that starts again elsewhere keeps the direction, and real tilts', () => {
+    const base = anchor([0, 0, 0, 1], deviceRotation(20, 90, 0, 0));
+    const before = deviceRotation(50, 90, 0, 0);
+    const same = deviceRotation(300, 90, 0, 0);
+    sameView(multiply(resumeAnchor(base, before, same), same), multiply(base, before));
+    const tilted = deviceRotation(300, 120, 0, 0);
+    expect(forward(multiply(resumeAnchor(base, before, tilted), tilted))[1]).toBeCloseTo(0.5);
+    // Held over your head
+    const [over, again] = [deviceRotation(50, 175, 0, 0), deviceRotation(300, 175, 0, 0)];
+    sameView(multiply(resumeAnchor(base, over, again), again), multiply(base, over));
   });
 
   it('a drag right looks left, a drag down looks up, also with the phone turned away', () => {

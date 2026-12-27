@@ -6,7 +6,7 @@ import {
   SEEK_STEP, DOUBLE_TAP_MS, TapDetector, tapZone, inVolumeZone, swipeDirection, swipeVolume, wheelFov, pinchFov, zoomFactor,
 } from '../utils/playerGestures';
 import { seekTo, setVolume, togglePlay } from '../utils/player';
-import { allowGyro, anchor, detectGyro, dragAnchor, multiply, rotate, watchDevice, DRAG_SPEED, type Quat } from '../utils/gyro';
+import { allowGyro, anchor, detectGyro, dragAnchor, multiply, rememberGyro, resumeAnchor, rotate, wantsGyro, watchDevice, DRAG_SPEED, type Quat } from '../utils/gyro';
 import { notify } from '../lib/notify';
 import type { GyroControl, XrControl } from './player/PlayerControls';
 
@@ -332,7 +332,7 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
       s.camera.updateProjectionMatrix();
       s.fitFlat();
     } else {
-      s.controls.enabled = !s.gyro;
+      s.controls.enabled = !s.gyro?.base;
       const geometry = (eye: 'left' | 'right') => layout === 'fisheye'
         ? fisheyeGeometry(fisheyeFov, stereo, eye)
         : eyeGeometry(layout, stereo, eye);
@@ -396,10 +396,29 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
   }, [onXr, xrSupported, inXr, enterXr, exitXr]);
 
   // ---- Looking around by moving the device (see utils/gyro.ts) ----
-  useEffect(() => detectGyro(() => setGyroFound(true)), []);
+  // The sensor costs battery, so it only runs while a VR video plays here:
+  // never for a flat one, on pause, or in a headset session (which has its own).
+  const [playing, setPlaying] = useState(!video.paused);
+  useEffect(() => {
+    const read = () => setPlaying(!video.paused);
+    read();
+    const events = ['play', 'pause', 'ended'];
+    events.forEach(e => video.addEventListener(e, read));
+    return () => events.forEach(e => video.removeEventListener(e, read));
+  }, [video]);
+  const sensorWanted = !flat && playing && !inXr;
 
-  // Declared after the projection's effect, whose reset for a flat video has to
-  // come after this one's cleanup.
+  useEffect(() => {
+    if (!sensorWanted || gyroFound) return;
+    return detectGyro(() => {
+      setGyroFound(true);
+      if (wantsGyro()) void allowGyro().then(ok => { if (ok) setGyroOn(true); });
+    });
+  }, [sensorWanted, gyroFound]);
+
+  // Who turns the view. Declared after the projection's effect, whose reset for
+  // a flat video has to come after this one's cleanup. On pause the view stays
+  // where it is, and drags still move it.
   useEffect(() => {
     const s = sceneRef.current;
     if (!s || !gyroOn || flat) return;
@@ -409,16 +428,7 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
       drag(dx, dy, height) { if (this.base) this.base = dragAnchor(this.base, this.device, dx, dy, height); },
     };
     s.gyro = gyro;
-    s.controls.enabled = false;
-    const stop = watchDevice(device => {
-      if (!gyro.base) {
-        const { x, y, z, w } = s.camera.quaternion;
-        gyro.base = anchor([x, y, z, w], device);
-      }
-      gyro.device = device;
-    });
     return () => {
-      stop();
       s.gyro = null;
       // The drag controls go on from here. They read the view from where the
       // camera stands around the centre, and level the horizon.
@@ -430,9 +440,28 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     };
   }, [gyroOn, flat, video]);
 
+  // The sensor itself, feeding the above.
+  useEffect(() => {
+    const s = sceneRef.current;
+    const gyro = s?.gyro;
+    if (!s || !gyro || !gyroOn || !sensorWanted) return;
+    let first = true;
+    return watchDevice(device => {
+      if (!gyro.base) {
+        const { x, y, z, w } = s.camera.quaternion;
+        gyro.base = anchor([x, y, z, w], device);
+        s.controls.enabled = false;
+      } else if (first) {
+        gyro.base = resumeAnchor(gyro.base, gyro.device, device);
+      }
+      first = false;
+      gyro.device = device;
+    });
+  }, [gyroOn, sensorWanted, video]);
+
   const toggleGyro = useCallback(async () => {
-    if (gyroOn) { setGyroOn(false); return; }
-    if (await allowGyro()) setGyroOn(true);
+    if (gyroOn) { setGyroOn(false); rememberGyro(false); return; }
+    if (await allowGyro()) { setGyroOn(true); rememberGyro(true); }
     else notify({ type: 'error', title: 'No access to motion', message: 'Allow motion and orientation access for this site, then reload the page.' });
   }, [gyroOn]);
 
@@ -488,7 +517,7 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     if (pointers.current.size === 2) {
       // Two fingers: a pinch (VR only - the plane has nothing to zoom into),
       // and whatever the first finger was doing is over.
-      if (swipe.current?.mode === 'volume' && !flat) { const s = sceneRef.current; if (s) s.controls.enabled = !s.gyro; }
+      if (swipe.current?.mode === 'volume' && !flat) { const s = sceneRef.current; if (s) s.controls.enabled = !s.gyro?.base; }
       swipe.current = null;
       pinch.current = !flat && sceneRef.current ? { dist: fingerDistance(), fov: sceneRef.current.camera.fov } : null;
       return;
@@ -539,7 +568,7 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     if (pointers.current.size < 2) pinch.current = null;
     const sw = swipe.current;
     if (sw && sw.id === e.pointerId) {
-      if (sw.mode === 'volume' && !flat) { const s = sceneRef.current; if (s) s.controls.enabled = !s.gyro; }
+      if (sw.mode === 'volume' && !flat) { const s = sceneRef.current; if (s) s.controls.enabled = !s.gyro?.base; }
       swipe.current = null;
     }
     const tap = e.type === 'pointerup' ? taps.current.end(e.pointerId, x, y, e.timeStamp) : (taps.current.cancel(), null);
