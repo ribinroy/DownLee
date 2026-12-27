@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   detectProjection, splitProjection, wrapSubtitle, recallProjection, rememberProjection,
-  fitFlatPlane,
+  fitFlatPlane, detectLens, fisheyeFov, fisheyeUv, isProjection, PROJECTIONS, FISHEYE_FOV,
 } from './vr';
 
 describe('detectProjection', () => {
@@ -17,8 +17,6 @@ describe('detectProjection', () => {
     expect(detectProjection('Scene_LR_180.mp4')).toBe('180-sbs');
     expect(detectProjection('Scene_180_TB.mp4')).toBe('180-tb');
     expect(detectProjection('Scene.180x180.3dh.mp4')).toBe('180-sbs');
-    expect(detectProjection('Scene_MKX200.mp4')).toBe('180-sbs');
-    expect(detectProjection('Scene_FISHEYE190_LR.mp4')).toBe('180-sbs');
     expect(detectProjection('Scene_180_mono.mp4')).toBe('180-mono');
   });
 
@@ -41,6 +39,81 @@ describe('detectProjection', () => {
     expect(detectProjection('Album180x.mp4')).toBe('flat');
     expect(detectProjection('Dialrbuddy.mp4')).toBe('flat');
     expect(detectProjection('Clubbing.mp4')).toBe('flat');
+  });
+});
+
+describe('fisheye', () => {
+  it('detects a fisheye lens tag as a fisheye projection', () => {
+    expect(detectProjection('Scene_MKX200.mp4')).toBe('fisheye-sbs');
+    expect(detectProjection('Scene_MKX220_LR.mkv')).toBe('fisheye-sbs');
+    expect(detectProjection('Scene_VRCA220.mp4')).toBe('fisheye-sbs');
+    expect(detectProjection('Scene_RF52_TB.mp4')).toBe('fisheye-tb');
+    expect(detectProjection('Scene_FISHEYE190_LR.mp4')).toBe('fisheye-sbs');
+    expect(detectProjection('Scene_fisheye_mono.mp4')).toBe('fisheye-mono');
+    // a lens tag beats a 180 tag next to it
+    expect(detectProjection('Scene_180_MKX200.mp4')).toBe('fisheye-sbs');
+  });
+
+  it('settles a fisheye layout from the aspect ratio like a 180° one', () => {
+    expect(detectProjection('Scene_MKX200.mp4', 2)).toBe('fisheye-sbs');
+    expect(detectProjection('Scene_MKX200.mp4', 0.5)).toBe('fisheye-tb');
+    expect(detectProjection('Scene_MKX200.mp4', 1)).toBe('fisheye-mono');
+  });
+
+  it('does not read a lens out of the middle of a word', () => {
+    expect(detectProjection('Fisheyes.mp4')).toBe('flat');
+    expect(detectLens('Mkx2000.mp4')).toBeNull();
+  });
+
+  it('takes the field of view from the lens, 180° by default', () => {
+    expect(detectLens('Scene_MKX200.mp4')).toEqual({ lens: 'MKX200', fov: 200 });
+    expect(fisheyeFov('Scene_MKX200.mp4')).toBe(200);
+    expect(fisheyeFov('Scene_MKX220.mp4')).toBe(220);
+    expect(fisheyeFov('/a/b/Scene_VRCA220_LR.mp4')).toBe(220);
+    expect(fisheyeFov('Scene_RF52.mp4')).toBe(190);
+    expect(fisheyeFov('Scene_FISHEYE190.mp4')).toBe(190);
+    expect(fisheyeFov('Scene_FISHEYE.mp4')).toBe(180);
+    expect(fisheyeFov('Scene_180_sbs.mp4')).toBe(FISHEYE_FOV);
+    expect(FISHEYE_FOV).toBe(180);
+  });
+
+  it('lists the fisheye projections for the picker', () => {
+    const labels = Object.fromEntries(PROJECTIONS.map(p => [p.value, p.label]));
+    expect(labels['fisheye-mono']).toBe('Fisheye mono');
+    expect(labels['fisheye-sbs']).toBe('Fisheye side by side');
+    expect(labels['fisheye-tb']).toBe('Fisheye top/bottom');
+    expect(isProjection('fisheye-sbs')).toBe(true);
+    expect(isProjection('fisheye-360')).toBe(false);
+    expect(splitProjection('fisheye-tb')).toEqual({ layout: 'fisheye', stereo: 'tb' });
+  });
+
+  it('remembers a fisheye pick', () => {
+    localStorage.clear();
+    rememberProjection('f.mp4', 'fisheye-mono');
+    expect(recallProjection('f.mp4')).toBe('fisheye-mono');
+  });
+
+  it('maps directions onto the lens circle equidistantly', () => {
+    const close = ([u, v]: [number, number], [eu, ev]: [number, number]) => {
+      expect(u).toBeCloseTo(eu, 6);
+      expect(v).toBeCloseTo(ev, 6);
+    };
+    // straight ahead is the centre
+    close(fisheyeUv(0, 0, -1, 180), [0.5, 0.5]);
+    close(fisheyeUv(0, 0, -7, 200), [0.5, 0.5]);
+    // 90° right/up/left/down on a 180° lens: the circle's edge
+    close(fisheyeUv(1, 0, 0, 180), [1, 0.5]);
+    close(fisheyeUv(0, 1, 0, 180), [0.5, 1]);
+    close(fisheyeUv(-1, 0, 0, 180), [0, 0.5]);
+    close(fisheyeUv(0, -1, 0, 180), [0.5, 0]);
+    // 45° right: halfway to the edge (radius 0.25)
+    close(fisheyeUv(1, 0, -1, 180), [0.75, 0.5]);
+    // the same 90° on a 200° lens sits inside the circle: 90/100 * 0.5
+    close(fisheyeUv(1, 0, 0, 200), [0.95, 0.5]);
+    // 100° off-axis on a 200° lens reaches the edge, along the azimuth
+    const t = (100 * Math.PI) / 180;
+    const d = Math.SQRT1_2;
+    close(fisheyeUv(Math.sin(t) * d, Math.sin(t) * d, -Math.cos(t), 200), [0.5 + 0.5 * d, 0.5 + 0.5 * d]);
   });
 });
 

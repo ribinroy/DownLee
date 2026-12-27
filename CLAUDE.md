@@ -140,7 +140,7 @@ Main Thread
 |        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
 |        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
-|        |- VRVideoPlayer.tsx       # Three.js 180/360 mono/SBS/TB renderer, WebXR, subtitle plane
+|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, WebXR, subtitle plane
 |        |- Toast.tsx               # Toast notifications
 |        |- Tooltip.tsx             # Tooltip component
 |        '- ConfirmDialog.tsx       # Confirmation dialog
@@ -1031,11 +1031,17 @@ reloads or rewinds. The browser's native controls are never shown.
     `index.css`). The picture is `touch-none` so the browser never scrolls
     or double-tap-zooms instead.
 
-- **Projection** (`utils/vr.ts`): `flat`, or `180|360` × `mono|sbs|tb`.
+- **Projection** (`utils/vr.ts`): `flat`, or `180|360|fisheye` × `mono|sbs|tb`.
   `detectProjection(name, aspect)` guesses from the filename tags VR files
-  carry (`_180`, `_LR`/`_SBS`/`_3DH`, `_TB`/`_OU`, `_360`, `MKX200`, `FISHEYE`,
-  `VR`); the aspect ratio only settles the layout once the name says VR at all
-  - a square untagged clip is not a 180° film. A manual pick is remembered per
+  carry (`_180`, `_LR`/`_SBS`/`_3DH`, `_TB`/`_OU`, `_360`, `VR`, and the
+  fisheye lens tags); the aspect ratio only settles the layout once the name
+  says VR at all - a square untagged clip is not a 180° film. **A lens tag
+  makes it `fisheye-*`** (stereo settled as for 180°: SBS/TB tags, else the
+  aspect, else side by side), and names the field of view the frame is drawn
+  with (`detectLens()` / `fisheyeFov()`, the same table as `backend/vr.py`
+  `LENSES`): MKX200 → 200°, MKX220/VRCA220 → 220°, RF52/FISHEYE190 → 190°,
+  plain FISHEYE → 180°; a fisheye picked by hand on an untagged name is 180°
+  (`FISHEYE_FOV`). A manual pick is remembered per
   filename in `localStorage` (`rememberProjection`), cleared by picking the
   detected one again. The toolbar select marks the guess with "· auto".
 - **The sphere** (`VRVideoPlayer.tsx`): an inverted `SphereGeometry` with
@@ -1045,6 +1051,16 @@ reloads or rewinds. The browser's native controls are never shown.
   eye = left half / top half), on three's WebXR layers (left 1, right 2); the
   desktop camera also takes layer 1 so it shows the left eye. Mono sits on
   layer 0.
+- **Fisheye** (`fisheyeGeometry()`): each eye's square of the frame is a
+  circular *equidistant* fisheye image. The mesh is a spherical cap of the
+  lens's fov around -Z (a `SphereGeometry` theta cap rotated from +Y, inverted
+  like the sphere), and each vertex's UV comes from its direction
+  (`fisheyeUv()`, pure and tested): the angle θ off the axis lands at radius
+  θ / (fov/2) × 0.5 from the image centre, at the direction's azimuth. UVs
+  follow positions, so there is no seam; a 200°/220° lens is a cap past the
+  hemisphere. Stereo halving and the layers are the sphere's (`halveUv()`).
+  The fov arrives as the `fisheyeFov` prop (`VideoPlayer` passes
+  `fisheyeFov(name)`).
 - **The three.js renderer is a lazy chunk** (~0.5 MB) that the list and the
   login page never load. Fetching it at the moment VR is switched on is what
   the "Loading VR player" screen was, so `lib/vrPreload.ts` fetches it early
@@ -1123,8 +1139,12 @@ doesn't have. `backend/vr.py` builds that JSON from the finished downloads;
   All videos · VR · one per source. Only finished single-file videos still on
   disk (`library_downloads`); folder pulls are left out.
 - **Projection is shared with the web player.** `detect_projection` is a
-  port of `utils/vr.ts` plus the lens tags the web player can't render
-  (MKX200/220, VRCA220, RF52, FISHEYE190 → `fisheye` with the lens's fov).
+  port of `utils/vr.ts`: a lens tag (MKX200/220, VRCA220, RF52, FISHEYE190,
+  FISHEYE) makes it `fisheye-mono|sbs|tb` with the lens's fov, which maps to
+  HereSphere `projection: 'fisheye'` + `lens` (MKX200/MKX220/VRCA220, else
+  Linear) + `fov`, and DeoVR `screenType` `mkx200`/`rf52`/`fisheye`. A
+  fisheye pick on a name with no lens is plain FISHEYE at 180°; an
+  equirect pick drops the name's lens (`projection_for`).
   A manual pick in the player is saved to **`downloads.vr_projection`**
   (`GET/PUT /api/downloads/<id>/projection`, optimistic in
   `useSaveDownloadProjection`) and wins over the guess in both the player

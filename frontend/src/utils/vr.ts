@@ -1,10 +1,11 @@
-// How a video should be shown: flat, or wrapped onto a 180°/360° sphere, with
+// How a video should be shown: flat, wrapped onto a 180°/360° sphere, or as a
+// circular fisheye lens image (MKX200, RF52, ...) mapped back onto a sphere, with
 // the two eyes of a stereo file side by side (left eye left) or top/bottom
 // (left eye top). Guessed from the filename tags VR files carry
 // (`_180_sbs`, `_LR`, `_360`, `_TB`, `MKX200`, ...), the aspect ratio only
 // settling the layout once the name says it is VR at all - a square video
 // with no tags is an Instagram clip, not a 180° mono film.
-export type Layout = 'flat' | '180' | '360';
+export type Layout = 'flat' | '180' | '360' | 'fisheye';
 export type Stereo = 'mono' | 'sbs' | 'tb';
 export type Projection = 'flat' | `${Exclude<Layout, 'flat'>}-${Stereo}`;
 
@@ -16,6 +17,9 @@ export const PROJECTIONS: { value: Projection; label: string }[] = [
   { value: '360-mono', label: '360° mono' },
   { value: '360-sbs', label: '360° side by side' },
   { value: '360-tb', label: '360° top/bottom' },
+  { value: 'fisheye-mono', label: 'Fisheye mono' },
+  { value: 'fisheye-sbs', label: 'Fisheye side by side' },
+  { value: 'fisheye-tb', label: 'Fisheye top/bottom' },
 ];
 
 export const isProjection = (v: unknown): v is Projection =>
@@ -27,10 +31,39 @@ export function splitProjection(p: Projection): { layout: Layout; stereo: Stereo
   return { layout, stereo };
 }
 
-// Fisheye lenses (MKX200/220, RF52, VRCA220, FISHEYE190) aren't equirectangular,
-// but a 180° equirect wrap is the closest a plain sphere gets and is what you
-// want to see before you reach for a dedicated player.
-const TAG_180 = /(?:^|[^a-z0-9])(?:180|vr180|mkx2[02]0|rf52|vrca220|fisheye(?:190)?|f180)(?=$|[^a-z0-9])/i;
+// Fisheye lenses aren't equirectangular: each eye is a circular image of the
+// lens's field of view. The tag names the lens, and the lens its fov (the same
+// table the headset feed uses - backend/vr.py LENSES). Order matters only in
+// that FISHEYE190 is tried before FISHEYE; the word-boundary tags keep
+// `fisheye` from matching inside `fisheye190` anyway.
+const tag = (words: string) => new RegExp(`(?:^|[^a-z0-9])(?:${words})(?=$|[^a-z0-9])`, 'i');
+const LENSES: { rx: RegExp; lens: string; fov: number }[] = [
+  { rx: tag('mkx200'), lens: 'MKX200', fov: 200 },
+  { rx: tag('mkx220'), lens: 'MKX220', fov: 220 },
+  { rx: tag('vrca220'), lens: 'VRCA220', fov: 220 },
+  { rx: tag('rf52'), lens: 'RF52', fov: 190 },
+  { rx: tag('fisheye190'), lens: 'FISHEYE190', fov: 190 },
+  { rx: tag('fisheye'), lens: 'FISHEYE', fov: 180 },
+];
+/** Field of view a fisheye projection gets when the name names no lens. */
+export const FISHEYE_FOV = 180;
+
+const stemOf = (name: string) => (name.split('/').pop() ?? name).replace(/\.[a-z0-9]{2,4}$/i, '');
+
+/** The fisheye lens a filename names, with its field of view - or null. */
+export function detectLens(name: string): { lens: string; fov: number } | null {
+  return lensIn(stemOf(name));
+}
+
+function lensIn(stem: string): { lens: string; fov: number } | null {
+  const hit = LENSES.find(l => l.rx.test(stem));
+  return hit ? { lens: hit.lens, fov: hit.fov } : null;
+}
+
+/** Field of view (degrees) to draw a fisheye frame with: the lens's, else 180. */
+export const fisheyeFov = (name: string) => detectLens(name)?.fov ?? FISHEYE_FOV;
+
+const TAG_180 = /(?:^|[^a-z0-9])(?:180|vr180|f180)(?=$|[^a-z0-9])/i;
 const TAG_360 = /(?:^|[^a-z0-9])(?:360|vr360)(?=$|[^a-z0-9])/i;
 const TAG_VR = /(?:^|[^a-z0-9])(?:vr|3d)(?=$|[^a-z0-9])/i;
 const TAG_SBS = /(?:^|[^a-z0-9])(?:sbs|lr|3dh|hsbs|half-sbs)(?=$|[^a-z0-9])/i;
@@ -44,11 +77,11 @@ const near = (a: number, b: number) => Math.abs(a - b) / b < 0.12;
  * and, when known, the video's width/height ratio.
  */
 export function detectProjection(name: string, aspect?: number): Projection {
-  const base = name.split('/').pop() ?? name;
-  const stem = base.replace(/\.[a-z0-9]{2,4}$/i, '');
+  const stem = stemOf(name);
 
   let layout: Layout | null = null;
-  if (TAG_180.test(stem)) layout = '180';
+  if (lensIn(stem)) layout = 'fisheye';
+  else if (TAG_180.test(stem)) layout = '180';
   else if (TAG_360.test(stem)) layout = '360';
 
   let stereo: Stereo | null = null;
@@ -65,11 +98,11 @@ export function detectProjection(name: string, aspect?: number): Projection {
 
   if (!stereo) {
     if (aspect) {
-      if (layout === '180') stereo = near(aspect, 2) ? 'sbs' : near(aspect, 0.5) ? 'tb' : 'mono';
+      if (layout !== '360') stereo = near(aspect, 2) ? 'sbs' : near(aspect, 0.5) ? 'tb' : 'mono';
       else stereo = near(aspect, 4) ? 'sbs' : near(aspect, 1) ? 'tb' : 'mono';
     } else {
-      // No size yet: 180° files are overwhelmingly side by side, 360° mono.
-      stereo = layout === '180' ? 'sbs' : 'mono';
+      // No size yet: 180° and fisheye files are overwhelmingly side by side, 360° mono.
+      stereo = layout === '360' ? 'mono' : 'sbs';
     }
   }
   return `${layout}-${stereo}`;
@@ -95,6 +128,25 @@ export function rememberProjection(name: string, projection: Projection | null) 
   } catch {
     // private window / blocked storage: a forgotten pick is the only cost
   }
+}
+
+/**
+ * Texture coordinates of a direction (x, y, z - any length, the viewer
+ * looking down -Z with +X right and +Y up) in an equidistant circular
+ * fisheye frame of `fovDeg`: the angle θ from the lens axis (-Z) maps to a
+ * radius θ / (fov/2) × 0.5 from the centre of the image, at the direction's
+ * azimuth around the axis. u runs left to right, v bottom to top (three's
+ * texture convention), so the frame's centre is (0.5, 0.5) and the edge of
+ * the lens circle touches the edges of the square. Stereo halving is the
+ * caller's.
+ */
+export function fisheyeUv(x: number, y: number, z: number, fovDeg: number): [number, number] {
+  const len = Math.hypot(x, y, z) || 1;
+  const theta = Math.acos(Math.max(-1, Math.min(1, -z / len)));
+  const side = Math.hypot(x, y);
+  if (side < 1e-9) return [0.5, 0.5];
+  const r = (theta / ((fovDeg * Math.PI) / 360)) * 0.5;
+  return [0.5 + (r * x) / side, 0.5 + (r * y) / side];
 }
 
 /**
