@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { Outlet, useNavigate, useLocation, useOutletContext } from 'react-router-dom';
 import { Wifi, WifiOff, HardDrive, Hourglass, Clock, Zap, LogOut, Settings, BarChart3, RefreshCw, FolderOpen, MoreVertical } from 'lucide-react';
 import { formatBytes, formatSpeed, formatTime } from '../utils/format';
@@ -50,6 +50,8 @@ export interface LayoutContext {
   showSecured: boolean;
   refreshDownloads: () => void;
   vpsReady: boolean;
+  /** Where the downloads list was scrolled to when it was last left. */
+  downloadsScroll: RefObject<number>;
 }
 
 export function useLayoutContext() {
@@ -68,6 +70,8 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const [sortOrder, setSortOrder] = useState<SortOrder>('desc');
   const [selectedAuthor, setSelectedAuthor] = useState<string>('');
   const [filter, setFilter] = useState<DownloadFilter>('all');
+  // Kept here, like the filters and the loaded pages, to outlive the page
+  const downloadsScroll = useRef(0);
 
   // Secured/hidden state (driven by secured sources/folders)
   const [showSecured, setShowSecured] = useState(false);
@@ -205,7 +209,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     filter, setFilter,
     loadMore, onRetry, onStop, onPause, onResume, onDelete,
     showSecured, refreshDownloads: () => { downloadsQuery.refetch(); },
-    vpsReady,
+    vpsReady, downloadsScroll,
   };
 
   return (
