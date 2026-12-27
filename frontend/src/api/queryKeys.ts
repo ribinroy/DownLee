@@ -11,10 +11,19 @@ export const qk = {
   // Not under ['downloads']: the realtime layer patches every key there as
   // an infinite-query list.
   transferFiles: (downloadId: number) => ['transfer-files', downloadId] as const,
+  renameInfo: (downloadId: number) => ['rename-info', downloadId] as const,
   subtitles: (sourceKey: string) => ['subtitles', sourceKey] as const,
   mediaInfo: (sourceKey: string) => ['media-info', sourceKey] as const,
+  seekPreviews: (sourceKey: string) => ['seek-previews', sourceKey] as const,
   internetSpeed: () => ['speedtest', 'internet'] as const,
   speedResults: (kind: string) => ['speedtest', 'results', kind] as const,
+  duplicateStatus: (includeHidden: boolean) => ['duplicates', 'status', includeHidden] as const,
+  duplicateResults: (scanId: string, search: string, includeHidden: boolean) =>
+    ['duplicates', 'results', scanId, search, includeHidden] as const,
+  status: (includeHidden: boolean) => ['status', includeHidden] as const,
+  mediaServers: () => ['settings', 'media-servers'] as const,
+  audioSettings: () => ['settings', 'audio'] as const,
+  speedLimits: () => ['settings', 'speed-limits'] as const,
   vrSettings: () => ['vr', 'settings'] as const,
   downloadProjection: (downloadId: number) => ['vr', 'projection', downloadId] as const,
   analytics: (days: number, groupBy: 'day' | 'hour', includeDeleted: boolean) =>
@@ -23,11 +32,13 @@ export const qk = {
   cookies: () => ['cookies'] as const,
   hiddenSettingsTabs: () => ['settings', 'hidden-tabs'] as const,
   ytdlpVersion: () => ['ytdlp', 'version'] as const,
+  ytdlpUpdate: () => ['ytdlp', 'update'] as const,
   jobSchedules: () => ['jobs', 'schedules'] as const,
   users: () => ['users'] as const,
   botQueries: () => ['bot', 'queries'] as const,
   renameRules: () => ['rename-rules'] as const,
   folderOptions: (includeHidden: boolean) => ['settings', 'folders', includeHidden] as const,
+  diskGuard: (includeHidden: boolean) => ['settings', 'disk-guard', includeHidden] as const,
   folderActivity: () => ['settings', 'folders-activity'] as const,
   themeHistory: (limit: number, status: string, search: string) => ['settings', 'themes', limit, status, search] as const,
 

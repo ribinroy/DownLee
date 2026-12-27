@@ -28,7 +28,10 @@ THUMB_WAIT = 4
 # Seconds a paste request waits for its copy before answering "running".
 TRANSFER_INLINE_WAIT = 1.0
 from backend.web_app.base import token_required, media_token_required
-from backend.web_app.helpers import range_response, subtitle_response
+from backend.web_app.helpers import (
+    range_response, subtitle_response,
+    seek_previews_response, seek_preview_image_response,
+)
 from backend import subtitles
 from backend import media_info
 
@@ -71,6 +74,8 @@ def _configured_roots(seen, include_hidden=False):
             # A hidden client is secured like a secured source: its folder stays
             # out of the list until the secured view is unlocked
             note(cfg.get('local_dir'), client, cfg.get('hidden'))
+        from backend.audio import configured_folder
+        note(configured_folder(), 'Audio')
     except Exception as e:  # noqa: BLE001 - the sidebar must still render
         print(f"file explorer: could not read configured folders: {e}")
 
@@ -151,12 +156,15 @@ class FilesRoutesMixin:
         @self.app.route("/api/files/rename", methods=["POST"])
         @token_required
         def files_rename():
-            """Body: {path, name}."""
+            """Body: {path, name}. Downloads that point at the path, or below
+            it, follow (backend/download_rename.py).
+            -> {entry, downloads: how many followed, warnings: [str]}"""
             data = request.json or {}
             if rfs.is_remote(data.get("path")):
                 return jsonify({"error": "Renaming on the VPS isn't supported yet"}), 400
             try:
-                return jsonify({"entry": fs.rename(data.get("path"), data.get("name"))})
+                from backend.download_rename import rename_path
+                return jsonify(rename_path(data.get("path"), data.get("name")))
             except fs.FsError as e:
                 return _fs_error(e)
 
@@ -403,6 +411,30 @@ class FilesRoutesMixin:
             except fs.FsError as e:
                 return _fs_error(e)
             return subtitle_response(path, request.args.get("track"))
+
+        @self.app.route("/api/files/seek-previews", methods=["POST"])
+        @token_required
+        def files_seek_previews():
+            """Body: {path, at?} - polled by an open player; makes the pictures
+            the seek bar shows, nearest `at` (seconds) first. Local only."""
+            data = request.get_json(silent=True) or {}
+            if rfs.is_remote(data.get("path")):
+                return jsonify({"error": "Previews are only available for local files"}), 400
+            try:
+                path = fs.resolve_path(data.get("path"))
+            except fs.FsError as e:
+                return _fs_error(e)
+            return seek_previews_response(path, data.get("at"))
+
+        @self.app.route("/api/files/seek-preview", methods=["GET"])
+        @media_token_required
+        def files_seek_preview():
+            """One of those pictures (?path=...&n=)."""
+            try:
+                path = fs.resolve_path(request.args.get("path"))
+            except fs.FsError as e:
+                return _fs_error(e)
+            return seek_preview_image_response(path, request.args.get("n"))
 
         @self.app.route("/api/files/stream", methods=["GET"])
         @media_token_required

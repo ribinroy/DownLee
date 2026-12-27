@@ -25,7 +25,7 @@ from backend.web_app.torrent import (
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
 from backend.web_app.helpers import candidate_file_paths, local_copy_exists
 from backend.web_app.torrent_pull import (
-    ON_DISK, annotate_downlee_transfers, downlee_block, local_base,
+    ON_DISK, annotate_downlee_transfers, downlee_block, local_base, pulled_folder, torrent_remote_path,
 )
 
 
@@ -338,27 +338,31 @@ class TorrentRoutesMixin:
                 if d.get("downloaded_from") == "vps" and d.get("url"):
                     by_path.setdefault(d["url"], d)
             dl_dir = details["torrent"].get("download_dir") or ""
+            root = pulled_folder(details["torrent"], by_path.get(torrent_remote_path(details["torrent"])))
             for f in details["files"]:
                 remote = _file_remote_path(dl_dir, f["path"])
                 f["downlee"] = downlee_block(by_path.get(remote))
-                if f["downlee"] is None and _file_on_disk(client, remote, f):
+                if f["downlee"] is None and _file_on_disk(client, remote, f, root):
                     f["downlee"] = dict(ON_DISK)
             return jsonify(details)
 
-        def _file_local_path(client, remote, f):
+        def _file_local_path(client, remote, f, root=None):
             """Where a torrent file lands locally: <base>/<torrent folder>/<sub
             dirs>/<file> - the same place for a per-file and a whole-torrent
-            pull. None for a path that would climb out of the base."""
+            pull. `root` is the torrent folder of a whole pull, which may have
+            been renamed here. None for a path that would climb out of the base."""
             parts = (f.get("path") or "").split("/")
             if not f.get("path") or f["path"].startswith("/") or any(p in ("", ".", "..") for p in parts):
                 return None
+            if root and len(parts) > 1:
+                return root.joinpath(*parts[1:])
             return local_base(client, remote).joinpath(*parts)
 
-        def _file_on_disk(client, remote, f):
+        def _file_on_disk(client, remote, f, root=None):
             """The whole file is already on the home server (a shorter one is a
             partial, which a pull resumes)."""
             size = f.get("size") or 0
-            local = _file_local_path(client, remote, f)
+            local = _file_local_path(client, remote, f, root)
             if local:
                 # Pulled on its own, it carries the rename rules' name
                 from backend.web_app.helpers import existing_variant
@@ -449,6 +453,8 @@ class TorrentRoutesMixin:
             finally:
                 ssh.close()
 
+            whole = get_db().get_vps_downloads_for_path(torrent_remote_path(t))
+            root = pulled_folder(t, whole[0] if whole else None)
             for index in indices:
                 f = files.get(index)
                 if not f:
@@ -462,7 +468,7 @@ class TorrentRoutesMixin:
                     continue
                 # Already whole on the home server: nothing to fetch, whatever
                 # the VPS side looks like now
-                if _file_on_disk(client, _file_remote_path(dl_dir, f["path"]), f):
+                if _file_on_disk(client, _file_remote_path(dl_dir, f["path"]), f, root):
                     skipped.append({"index": index})
                     continue
                 if not f.get("wanted") or (f.get("percent_done") or 0) < 100:
@@ -474,7 +480,7 @@ class TorrentRoutesMixin:
                 remote = _file_remote_path(dl_dir, f["path"])
                 base = Path(local_dir) if local_dir else spec_folder(
                     resolve_spec('vps', path=remote), DOWNLOAD_DIR / "VPS")
-                dest = base.joinpath(*parts[:-1])
+                dest = root.joinpath(*parts[1:-1]) if root and len(parts) > 1 else base.joinpath(*parts[:-1])
                 result = self.vps_downloader.start_download(remote, f.get("size") or 0, dest=str(dest))
                 if result.get("error"):
                     errors.append({"index": index, "error": result["error"]})

@@ -8,11 +8,11 @@ from backend.web_app.base import token_required
 from backend import movie_folders as mf
 
 
-def configured_destinations(include_hidden=False):
+def configured_destinations(include_hidden=False, audio=True):
     """The folders DownLee writes to, each with what points at it:
     [{path, sources, exists}]. Secured sources/watched folders are left out
     unless asked for (a folder a plain source also uses still shows, without
-    the secured name)."""
+    the secured name). `audio=False` leaves the music folder out."""
     found = {}
 
     def note(path, label, secured=False):
@@ -36,6 +36,10 @@ def configured_destinations(include_hidden=False):
     except Exception:  # noqa: BLE001 - the list still renders without them
         pass
 
+    if audio:
+        from backend.audio import configured_folder
+        note(configured_folder(), 'Audio')
+
     out = []
     for path, labels in found.items():
         visible = [label for label, secured in labels if include_hidden or not secured]
@@ -56,7 +60,7 @@ class FolderOptionsRoutesMixin:
             its options can be switched off."""
             include_hidden = request.args.get('include_hidden') in ('1', 'true')
             options = mf.all_options()
-            folders = configured_destinations(include_hidden)
+            folders = configured_destinations(include_hidden, audio=False)  # no movies there
             listed = {f['path'] for f in folders}
             for path in options:
                 if path not in listed:

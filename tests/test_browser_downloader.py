@@ -369,10 +369,12 @@ class FakeAiohttp:
     def __init__(self, status=200, chunks=(), content_length=None):
         self.status = status
         self.chunks = list(chunks)
+        self.timeouts = []
         self.content_length = content_length
         self.requests = []
         self.module = types.ModuleType('aiohttp')
         self.module.ClientSession = self._session
+        self.module.ClientTimeout = lambda **kw: kw
 
     def _session(self):
         fake = self
@@ -400,8 +402,9 @@ class FakeAiohttp:
             async def __aexit__(self, *a):
                 return False
 
-            def get(self, url, headers=None):
+            def get(self, url, headers=None, timeout=None):
                 fake.requests.append((url, headers))
+                fake.timeouts.append(timeout)
                 return Response()
         return Session()
 

@@ -1,6 +1,7 @@
 // Touch (and mouse) gestures on the video picture, as pure decisions so the
 // renderer only has to wire pointer events to them:
 //
+// - a single tap (touch) shows or hides the controls;
 // - a double tap on the left third seeks back, on the right third forward,
 //   in the middle toggles playback;
 // - a vertical swipe that starts on the right third sets the volume (the
@@ -11,6 +12,13 @@
 //   moving it (what OrbitControls' dolly does) would be wrong.
 
 export const SEEK_STEP = 5;
+
+/**
+ * How long a tap waits for a second one. A lone tap shows or hides the
+ * controls, so this is also how late that happens: short enough to feel
+ * immediate, long enough for an unhurried double tap.
+ */
+export const DOUBLE_TAP_MS = 280;
 
 export type TapZone = 'back' | 'toggle' | 'forward';
 

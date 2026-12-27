@@ -5,6 +5,7 @@ import * as socket from '../api/socket';
 import { qk } from '../api/queryKeys';
 import { renderHookWithClient } from '../test/queryWrapper';
 import { makeDownload, makeDownloadPages, makeQueueState, makeStats } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import { useRealtime } from './useRealtime';
 import type { DownloadsResponse, QueueState } from '../types';
 
@@ -114,6 +115,22 @@ describe('useRealtime', () => {
     expect(rows(ALL).find(d => d.message_id === 'b')!.theme!.status).toBe('not_found');
   });
 
+  it('a rename lands on its row by id - only the fields it carries - and drops what was read from the old path', () => {
+    const { handlers, invalidate, rows, client } = mount();
+    client.setQueryData(ALL, makeDownloadPages([a], [{ ...b, subfolder: 'Old', thumb_count: 4 }]));
+    act(() => handlers.onRenamed!({ id: 2, message_id: 'b', file: 'New.mkv', subfolder: 'New', file_deleted: false }));
+    expect(rows(ALL).find(d => d.id === 2)).toMatchObject({ file: 'New.mkv', subfolder: 'New', thumb_count: 4 });
+    expect(rows(ON_DISK)[0].file).toBe('New.mkv');
+    expect(rows(ALL).find(d => d.id === 1)!.file).toBe(a.file);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['subtitles'] });
+    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: ['downloads'] });
+    // The rename rules' event names only the file
+    act(() => handlers.onRenamed!({ id: 2, message_id: 'b', file: 'Rule.mkv' }));
+    expect(rows(ALL).find(d => d.id === 2)).toMatchObject({ file: 'Rule.mkv', subfolder: 'New' });
+    act(() => handlers.onRenamed!({ bulk: true, count: 200 }));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['downloads'] });
+  });
+
   it('stats replace the stats cache; queue:changed only refetches the queue', () => {
     const { handlers, invalidate, client } = mount();
     const stats = makeStats({ total_speed: 77 });
@@ -142,5 +159,16 @@ describe('useRealtime', () => {
     act(() => handlers.onProgress({ message_id: 'a', progress: 1, downloaded_bytes: 1, total_bytes: 2, speed: 0, pending_time: null }));
     expect(client.getQueriesData({ queryKey: ['downloads'] })).toEqual([]);
     expect(client.getQueryData(qk.queue())).toBeUndefined();
+  });
+});
+
+describe('useRealtime - low-disk protection', () => {
+  it('a disk going on hold is one toast, and refreshes the Storage tab', () => {
+    const { handlers, invalidate } = mount();
+    const toasts = captureToasts();
+    act(() => handlers.onDiskHold!({ disk: '/mnt/a', held: true, low: true, count: 4, free: 1024, min_free: 2048 }));
+    expect(toasts.titles()).toEqual(['Low disk space']);
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['settings', 'disk-guard'] });
+    toasts.stop();
   });
 });

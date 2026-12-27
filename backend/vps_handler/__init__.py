@@ -21,8 +21,9 @@ from pathlib import Path
 
 from backend.config import DOWNLOAD_DIR
 from backend.database import get_db, generate_uuid
-from backend import metrics
+from backend import errors, heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
+from backend.bandwidth import limiter
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +38,28 @@ TRANSFER_CHUNK = 1 << 17  # 128 KiB per request
 TRANSFER_BATCH = 64       # concurrent requests per batch
 
 
+def _batch_size():
+    """Requests to have in flight. Under a speed limit about half a second's
+    worth, or the 8 MiB window would arrive at line speed and then sit there."""
+    limit = limiter.current()
+    if limit is None:
+        return TRANSFER_BATCH
+    return max(1, min(TRANSFER_BATCH, limit // 2 // TRANSFER_CHUNK))
+
+
 # Per-file decisions in a folder pull (`downloads.file_status` values). A
 # paused file holds the pull back (it ends `paused`); a skipped one is left
 # out, so the pull can finish `done` without it.
 FILE_STATES = ('paused', 'skipped')
+
+
+def _shown_path(local: Path, root: Path) -> str:
+    """A pulled file's path below its pull's folder - just its name when it
+    was pulled on its own into a folder that has been renamed since."""
+    try:
+        return local.relative_to(root).as_posix()
+    except ValueError:
+        return local.name
 
 
 class _FileSkipped(Exception):
@@ -98,10 +117,7 @@ class VpsDownloader:
         from backend.web_app import get_socketio, get_web_app
         socketio = get_socketio()
         if socketio:
-            data = {'message_id': message_id, 'status': status}
-            if error:
-                data['error'] = error
-            socketio.emit('download:status', data)
+            socketio.emit('download:status', errors.status_payload(message_id, status, error, 'vps'))
             web_app = get_web_app()
             if web_app:
                 web_app.emit_stats()
@@ -191,7 +207,8 @@ class VpsDownloader:
             dest_base=dest,
             queue_position=position,
             subfolder=subfolder,
-        ))
+        ), target={'message_id': message_id, 'file': filename, 'downloaded_from': 'vps', 'url': remote_path,
+                   'dest_base': dest, 'subfolder': subfolder, 'total_bytes': size or 0})
         self.emit_new_download(new_download)
         from backend.movie_folders import download_event
         download_event(message_id, 'start')
@@ -350,8 +367,14 @@ class VpsDownloader:
         if is_dir:
             # A file already pulled on its own carries its renamed name: count
             # that copy (and resume it) rather than fetch it again beside it.
-            from backend.web_app.helpers import existing_variant
+            # The same goes for one renamed by hand since.
+            from backend.web_app.helpers import existing_variant, pulled_copies
             files = [(rfile, rsize, existing_variant(lp)) for rfile, rsize, lp in files]
+            if any(not lp.exists() for _r, _s, lp in files):
+                copies = pulled_copies(remote_path)
+                files = [(rfile, rsize, lp if lp.exists() else
+                          copies.get(remote_path.rstrip('/') + rfile[len(src.rstrip('/')):], lp))
+                         for rfile, rsize, lp in files]
         root = self._local_destination(src, base, strip_prefix, local_name)
         return {'files': files, 'is_dir': is_dir, 'src': src, 'local_name': local_name, 'root': root}
 
@@ -380,7 +403,7 @@ class VpsDownloader:
                 if plan['is_dir'] and download.get('file_count') != len(plan['files']):
                     get_db().update_download_by_message_id(message_id, file_count=len(plan['files']))
             except Exception as e:
-                plan, error = None, str(e) or e.__class__.__name__
+                plan, error = None, errors.reason(e)
         if plan is None:
             return {'source': 'local', 'error': error, **self._local_listing(download)}
 
@@ -394,7 +417,7 @@ class VpsDownloader:
                 local_size = lp.stat().st_size if lp.exists() else 0
             except OSError:
                 local_size = 0
-            rel = lp.relative_to(root).as_posix() if plan['is_dir'] else lp.name
+            rel = _shown_path(lp, root) if plan['is_dir'] else lp.name
             if lp.exists() and local_size >= size:
                 state = 'done'
             elif decided.get(rel) in FILE_STATES:
@@ -498,7 +521,7 @@ class VpsDownloader:
             root = plan['root']
 
             def rel(lp):
-                return lp.relative_to(root).as_posix() if is_dir else lp.name
+                return _shown_path(lp, root) if is_dir else lp.name
 
             # The same dict the file-status route edits while this runs
             record = db.get_download_by_message_id(message_id) or {}
@@ -530,12 +553,19 @@ class VpsDownloader:
 
             state = {'last_update': 0.0, 'last_bytes': transferred[0], 'last_time': start_time.timestamp()}
 
-            def bump(delta):
-                transferred[0] += delta
+            def check():
                 if message_id in self.cancelled:
                     raise _Cancelled()
                 if decided.get(plan.get('current_rel')) in FILE_STATES:
                     raise _FileSkipped()
+
+            def throttle(size):
+                # Stopped or skipped while held back by the speed limit: at once
+                limiter.acquire(size, key=message_id, check=check)
+
+            def bump(delta):
+                transferred[0] += delta
+                check()
                 now = time.time()
                 if now - state['last_update'] < 1:
                     return
@@ -579,7 +609,7 @@ class VpsDownloader:
                             now_ls = min(now_ls, rsize) if rsize else now_ls
                             if now_ls > counted.get(lp, 0):
                                 bump(now_ls - counted.get(lp, 0))
-                        self._transfer_file(sftp, rfile, lp, rsize, bump)
+                        self._transfer_file(sftp, rfile, lp, rsize, bump, throttle)
                         counted[lp] = rsize
                     except _FileSkipped:
                         counted[lp] = lp.stat().st_size if lp.exists() else 0
@@ -641,8 +671,8 @@ class VpsDownloader:
             else:
                 # Keep partial files so a retry can resume.
                 logger.error(f"[vps] Download error for {remote_path}: {e}")
-                db.update_download_by_message_id(message_id, status='failed', speed=0, error=str(e))
-                self.emit_status(message_id, 'failed', str(e))
+                db.update_download_by_message_id(message_id, status='failed', speed=0, error=errors.reason(e))
+                self.emit_status(message_id, 'failed', errors.reason(e))
                 metrics.record_download_failed('vps', 'exception')
         finally:
             if client:
@@ -679,12 +709,14 @@ class VpsDownloader:
             if self.writing.get(str(local)) == message_id:
                 self.writing.pop(str(local), None)
 
-    def _transfer_file(self, sftp, remote, local: Path, rsize: int, bump):
+    def _transfer_file(self, sftp, remote, local: Path, rsize: int, bump, throttle=limiter.acquire):
         """Copy a remote file to local, resuming from the local file's size.
 
         Reads concurrent ranged requests in bounded batches (see
         TRANSFER_CHUNK/TRANSFER_BATCH) so memory stays flat regardless of
-        file size, for both fresh and resumed downloads."""
+        file size, for both fresh and resumed downloads. `throttle` is told
+        of every chunk once it is on disk and counted, and sleeps as long as
+        the speed limit asks."""
         start_offset = 0
         if local.exists():
             ls = local.stat().st_size
@@ -699,12 +731,16 @@ class VpsDownloader:
             with open(local, 'ab' if start_offset else 'wb') as lf:
                 if rsize:
                     offsets = range(start_offset, rsize, TRANSFER_CHUNK)
-                    for i in range(0, len(offsets), TRANSFER_BATCH):
+                    i = 0
+                    while i < len(offsets):
+                        step = _batch_size()
                         batch = [(off, min(TRANSFER_CHUNK, rsize - off))
-                                 for off in offsets[i:i + TRANSFER_BATCH]]
+                                 for off in offsets[i:i + step]]
+                        i += step
                         for data in rf.readv(batch):
                             lf.write(data)
                             bump(len(data))  # raises _Cancelled if stopped
+                            throttle(len(data))
                 else:
                     # Size unknown: plain sequential reads until EOF
                     rf.seek(start_offset)
@@ -714,6 +750,7 @@ class VpsDownloader:
                             break
                         lf.write(data)
                         bump(len(data))
+                        throttle(len(data))
         finally:
             rf.close()
 
@@ -809,12 +846,16 @@ class VpsDownloader:
         thread.start()
 
     def _sync_loop(self):
+        heartbeat.register('vps_autosync', every=SYNC_INTERVAL_SECONDS, stuck_after=1800)
         while True:
             time.sleep(SYNC_INTERVAL_SECONDS)
+            heartbeat.begin('vps_autosync')
             try:
                 self.sync_once()
             except Exception as e:
                 logger.error(f"[vps] autoSync cycle failed: {e}")
+                heartbeat.fail('vps_autosync', e)
+            heartbeat.end('vps_autosync')
 
     def sync_once(self):
         """Scan autoSync folders for the current connection; download new files."""
@@ -841,6 +882,7 @@ class VpsDownloader:
                     names = self._list_files(sftp, path)
                 except Exception as e:
                     logger.error(f"[vps] autoSync cannot list {path}: {e}")
+                    heartbeat.fail('vps_autosync', "A watched folder can't be opened on the VPS")
                     continue
                 with self._seen_lock:
                     first_sight = path not in self._seen
@@ -863,6 +905,7 @@ class VpsDownloader:
                     self.start_download(remote, size)
         except Exception as e:
             logger.error(f"[vps] autoSync connection failed: {e}")
+            heartbeat.fail('vps_autosync', e)
         finally:
             if client:
                 try:

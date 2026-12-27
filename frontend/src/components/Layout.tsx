@@ -1,21 +1,28 @@
 import { useState, useEffect, useCallback, useMemo, useRef, type RefObject } from 'react';
 import { Outlet, useNavigate, useLocation, useOutletContext } from 'react-router-dom';
-import { Wifi, WifiOff, HardDrive, Hourglass, Clock, Zap, LogOut, Settings, BarChart3, RefreshCw, FolderOpen, MoreVertical } from 'lucide-react';
-import { formatBytes, formatSpeed, formatTime } from '../utils/format';
-import { toDownloadBytes, toDownloadDetail, etaDetail } from '../utils/queueStats';
+import { Wifi, WifiOff, HardDrive, Hourglass, Zap, LogOut, Settings, BarChart3, RefreshCw, FolderOpen, MoreVertical } from 'lucide-react';
+import { formatSpeed, formatTime } from '../utils/format';
+import { etaDetail } from '../utils/queueStats';
 import { type SortBy, type SortOrder, type DownloadFilter } from '../api';
 import { ToastContainer } from './Toast';
 import { GlobalAdd } from './GlobalAdd';
+import { ToDownloadPill } from './ToDownloadPill';
 import { useToast } from '../lib/notify';
 import { ROUTES } from '../routes';
 import type { Download as DownloadType, Stats } from '../types';
+import type { StatusUpdate } from '../api/socket';
 import {
   useDownloads, useStats, useAuthors,
   useRetryDownload, useStopDownload, usePauseDownload, useResumeDownload, useDeleteDownload,
 } from '../hooks/useDownloads';
 import { useVpsConfig, useVpsFolders } from '../hooks/useVps';
+import { useErrorAction } from '../hooks/useErrorAction';
+import { errorInfoOf } from '../api/apiError';
+import { openAddUrl } from '../lib/addUrl';
+import type { LastRow } from '../hooks/useListKeys';
 import { useRealtime, type RealtimeCallbacks } from '../hooks/useRealtime';
 import { applyUpdate } from '../lib/pwa';
+import { formatStartAt } from '../utils/startAt';
 
 const EMPTY_STATS: Stats = {
   total_downloaded: 0, total_size: 0, pending_bytes: 0, total_speed: 0,
@@ -52,6 +59,8 @@ export interface LayoutContext {
   vpsReady: boolean;
   /** Where the downloads list was scrolled to when it was last left. */
   downloadsScroll: RefObject<number>;
+  /** The row the keyboard was last on there. */
+  downloadsRow: RefObject<LastRow | null>;
 }
 
 export function useLayoutContext() {
@@ -72,6 +81,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const [filter, setFilter] = useState<DownloadFilter>('all');
   // Kept here, like the filters and the loaded pages, to outlive the page
   const downloadsScroll = useRef(0);
+  const downloadsRow = useRef<LastRow | null>(null);
 
   // Secured/hidden state (driven by secured sources/folders)
   const [showSecured, setShowSecured] = useState(false);
@@ -136,14 +146,21 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const vpsFolders = useVpsFolders();
   const vpsReady = !!vpsConfig.data?.configured && (vpsFolders.data ?? []).some(f => f.active);
 
+  // A failure says why, with the button that would fix it. Kept in a ref: the
+  // socket reconnects whenever the callbacks below change.
+  const errorAction = useErrorAction(showSecured);
+  const failedToast = useRef<(s: StatusUpdate, d: DownloadType) => void>(() => {});
+
   // Realtime: socket patches the query cache; surface toasts + connection state.
   const realtimeCb: RealtimeCallbacks = useMemo(() => ({
     onConnectedChange: setConnected,
-    onNewDownload: (d) => addToast({ type: 'info', title: 'Download Started', message: d.file, duration: 3000 }),
+    onNewDownload: (d) => addToast(d.start_at
+      ? { type: 'info', title: 'Download Scheduled', message: `${d.file} starts ${formatStartAt(d.start_at)}`, duration: 5000 }
+      : { type: 'info', title: 'Download Started', message: d.file, duration: 3000 }),
     onStatusChange: (s, d) => {
       if (!d) return;
       if (s.status === 'done') addToast({ type: 'success', title: 'Download Complete', message: d.file, duration: 5000 });
-      else if (s.status === 'failed') addToast({ type: 'error', title: 'Download Failed', message: d.file, duration: 6000 });
+      else if (s.status === 'failed') failedToast.current(s, d);
     },
   }), [addToast]);
   useRealtime(realtimeCb);
@@ -154,16 +171,47 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
   const pauseMut = usePauseDownload();
   const resumeMut = useResumeDownload();
   const deleteMut = useDeleteDownload();
+  // Refused outright. Its own button can't be "retry": that is what just failed.
+  const refusedToast = (title: string, e: unknown) => {
+    const info = errorInfoOf(e);
+    const button = errorAction(info);
+    addToast({
+      type: 'error', title,
+      message: info ? `${info.title}. ${info.hint}` : (e as Error).message,
+      duration: info ? 9000 : 6000,
+      action: button ? { label: button.label, onClick: button.run } : undefined,
+    });
+  };
   const onRetry = async (id: number) => {
     try {
       await retryMut.mutateAsync(id);
     } catch (e) {
-      addToast({ type: 'error', title: 'Retry failed', message: (e as Error).message, duration: 6000 });
+      refusedToast('Retry failed', e);
     }
   };
+  useEffect(() => {
+    failedToast.current = (s, d) => {
+      const button = errorAction(s.error_info, {
+        onRetry: () => onRetry(d.id),
+        onQuality: d.url ? () => openAddUrl(d.url!) : undefined,
+      });
+      addToast({
+        type: 'error', title: 'Download Failed',
+        message: s.error_info ? `${s.error_info.title}: ${d.file}` : d.file,
+        duration: button ? 9000 : 6000,
+        action: button ? { label: button.label, onClick: button.run } : undefined,
+      });
+    };
+  });
   const onStop = async (message_id: string) => { await stopMut.mutateAsync(message_id); };
   const onPause = async (message_id: string) => { await pauseMut.mutateAsync(message_id); };
-  const onResume = async (message_id: string) => { await resumeMut.mutateAsync(message_id); };
+  const onResume = async (message_id: string) => {
+    try {
+      await resumeMut.mutateAsync(message_id);
+    } catch (e) {
+      refusedToast('Resume failed', e);
+    }
+  };
   const onDelete = async (message_id: string, deleteFile?: boolean) => {
     await deleteMut.mutateAsync({ messageId: message_id, deleteFile });
   };
@@ -209,13 +257,13 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
     filter, setFilter,
     loadMore, onRetry, onStop, onPause, onResume, onDelete,
     showSecured, refreshDownloads: () => { downloadsQuery.refetch(); },
-    vpsReady, downloadsScroll,
+    vpsReady, downloadsScroll, downloadsRow,
   };
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900">
       {/* Fixed Header */}
-      <div className="fixed top-0 left-0 right-0 z-40 bg-slate-900/80 backdrop-blur-xl border-b border-slate-700/50">
+      <div data-page-header className="fixed top-0 left-0 right-0 z-40 bg-slate-900/80 backdrop-blur-xl border-b border-slate-700/50">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 py-2">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 sm:gap-3">
@@ -232,16 +280,8 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
                   {etaDetail(stats).map(line => <div key={line}>{line}</div>)}
                 </div>
               </div>
-              {/* Total still to download: running + waiting */}
-              <div className="group relative flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 bg-slate-700/50 rounded-lg cursor-default sm:min-w-[100px]">
-                <Clock className="hidden sm:block w-4 h-4 text-yellow-400" />
-                <span className="text-xs sm:text-sm text-yellow-400 tabular-nums">
-                  {formatBytes(toDownloadBytes(stats))}{stats.unsized_count ? '+' : ''}
-                </span>
-                <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
-                  {toDownloadDetail(stats).map(line => <div key={line}>{line}</div>)}
-                </div>
-              </div>
+              {/* Total still to download: running + waiting, and what it does to each disk */}
+              <ToDownloadPill stats={stats} showSecured={showSecured} />
               {/* Speed */}
               <div className="group relative flex items-center gap-1 sm:gap-2 px-2 sm:px-3 py-1.5 bg-slate-700/50 rounded-lg cursor-default sm:min-w-[110px]">
                 <Zap className="hidden sm:block w-4 h-4 text-purple-400" />
@@ -333,7 +373,7 @@ export function Layout({ onLogout }: { onLogout: () => void }) {
                   <MoreVertical className="w-4 h-4" />
                 </button>
                 {menuOpen && (
-                  <div className="absolute right-0 top-full mt-2 w-44 py-1 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50">
+                  <div data-blocks-keys className="absolute right-0 top-full mt-2 w-44 py-1 bg-slate-800 border border-slate-700 rounded-xl shadow-xl z-50">
                     <button
                       onClick={() => { setMenuOpen(false); navigate(ROUTES.FILES); }}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm hover:bg-slate-700/60 ${location.pathname === ROUTES.FILES ? 'text-white' : 'text-slate-300'}`}

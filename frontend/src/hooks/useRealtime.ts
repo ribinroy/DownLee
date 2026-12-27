@@ -2,6 +2,9 @@ import { useEffect } from 'react';
 import { useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { connectSocket, disconnectSocket, type StatusUpdate } from '../api/socket';
 import { qk } from '../api/queryKeys';
+import { notify } from '../lib/notify';
+import { diskHoldToast } from '../utils/diskGuard';
+import { applyRenamed } from './useRenameDownload';
 import type { Download, DownloadsResponse, QueueState } from '../types';
 
 type DownloadsCache = InfiniteData<DownloadsResponse> | undefined;
@@ -90,7 +93,7 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       },
       onStatus: (s) => {
         const dl = findDownload(s.message_id);
-        mergeById(s.message_id, { status: s.status, error: s.error || null, speed: 0 });
+        mergeById(s.message_id, { status: s.status, error: s.error || null, error_info: s.error_info ?? null, speed: 0 });
         refreshQueue();
         onStatusChange?.(s, dl);
       },
@@ -100,8 +103,14 @@ export function useRealtime(cb: RealtimeCallbacks = {}) {
       onTheme: (t) => patchDownloads(list => list.map(d => (
         d.message_id !== t.message_id || (t.theme.status !== 'done' && t.theme.status !== 'running'
           && d.theme?.status === 'done') ? d : { ...d, theme: t.theme }))),
+      onRenamed: (r) => applyRenamed(qc, r),
       onStats: (stats) => qc.setQueryData(qk.stats(), stats),
       onQueueChanged: refreshQueue,
+      // One toast per disk; the rows it holds say why themselves
+      onDiskHold: (event) => {
+        notify(diskHoldToast(event));
+        qc.invalidateQueries({ queryKey: ['settings', 'disk-guard'] });
+      },
       onConnect: () => {
         onConnectedChange?.(true);
         qc.invalidateQueries({ queryKey: ['downloads'] });

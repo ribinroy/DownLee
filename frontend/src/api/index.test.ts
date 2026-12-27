@@ -5,8 +5,8 @@ import {
   authFetch, setSessionExpiredHandler,
   login, verifyToken, updatePassword, logout, logoutEverywhere, fetchSessions, revokeSession,
   fetchDownloads, fetchAuthors, fetchStats, retryDownload,
-  setTransferFilesStatus, fetchTransferFiles,
-  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads,
+  setTransferFilesStatus, fetchTransferFiles, fetchRenameInfo, renameDownload,
+  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, setStartAt, stopAllDownloads, resumeAllDownloads,
   stopDownload, pauseDownload, resumeDownload, deleteDownload,
   fetchRenameRules, createRenameRule, updateRenameRule, deleteRenameRule, reorderRenameRules, testRenameRules, applyRenameRules,
   checkUrl, downloadUrl,
@@ -25,7 +25,7 @@ import {
   fetchVpsFolders, addVpsFolders, fetchVpsFolderDeleteImpact, deleteVpsFolder, updateVpsFolder,
   fetchVpsFiles, downloadVpsFile, deleteVpsRemote,
   fetchAnalytics, checkVideoFile, checkFiles, fetchJobSchedules, saveJobSchedule,
-  syncThumbnails, getYtdlpVersion, upgradeYtdlp,
+  syncThumbnails, getYtdlpVersion, upgradeYtdlp, fetchYtdlpUpdate,
   getMediaToken, ensureMediaToken, startMediaTokenKeeper, getVideoStreamUrl, getThumbUrl,
   type RenameRuleInput,
 } from './index';
@@ -550,6 +550,11 @@ describe('retryDownload', () => {
     await expect(retryDownload(42)).rejects.toThrow('Nothing on disk to resume');
     stubFetch(textResponse('Bad gateway', 502));
     await expect(retryDownload(42)).rejects.toThrow('Failed to restart the download');
+    const error_info = { code: 'c', title: 'T', hint: 'H', action: null };
+    stubFetch(jsonResponse({ error: 'raw', error_info }, 500));
+    await expect(retryDownload(42)).rejects.toMatchObject({ message: 'raw', info: error_info });
+    stubFetch(jsonResponse({ error: 'no file', error_info }, 500));
+    await expect(resumeDownload('m1')).rejects.toMatchObject({ message: 'no file', info: error_info });
   });
 });
 
@@ -574,6 +579,19 @@ describe('transfer files', () => {
   });
 });
 
+describe('renaming a download', () => {
+  it('asks what it would touch, then sends the name; the server says why not', async () => {
+    const fetchMock = stubFetch(jsonResponse({ name: 'ABC', ext: '.mp4' }));
+    await expect(fetchRenameInfo(5)).resolves.toEqual({ name: 'ABC', ext: '.mp4' });
+    expect(sentRequest(fetchMock)).toMatchObject({ url: api('/api/downloads/5/rename'), method: 'GET' });
+    const post = stubFetch(jsonResponse({ renamed: true }));
+    await expect(renameDownload(5, 'New')).resolves.toEqual({ renamed: true });
+    expect(sentRequest(post)).toMatchObject({ url: api('/api/downloads/5/rename'), method: 'POST', body: { name: 'New' } });
+    stubFetch(jsonResponse({ error: 'It is still downloading' }, 409));
+    await expect(renameDownload(5, 'New')).rejects.toThrow('It is still downloading');
+  });
+});
+
 describe('download queue', () => {
   const state = { limits: { global: 3 }, running: [], waiting: [] };
 
@@ -582,6 +600,8 @@ describe('download queue', () => {
     ['setQueueLimits', () => setQueueLimits({ global: 2, vps: null }), { url: '/api/queue/limits', method: 'PUT', body: { global: 2, vps: null } }],
     ['reorderQueue', () => reorderQueue(['m1', 'm2']), { url: '/api/queue/reorder', method: 'POST', body: { message_ids: ['m1', 'm2'] } }],
     ['startQueuedNow', () => startQueuedNow('m1'), { url: '/api/queue/start-now', method: 'POST', body: { message_id: 'm1' } }],
+    ['setStartAt', () => setStartAt('m1', '2026-12-28T01:00:00Z'), { url: '/api/queue/start-at', method: 'PUT', body: { message_id: 'm1', start_at: '2026-12-28T01:00:00Z' } }],
+    ['setStartAt (none)', () => setStartAt('m1', null), { url: '/api/queue/start-at', method: 'PUT', body: { message_id: 'm1', start_at: null } }],
     ['stopAllDownloads', () => stopAllDownloads(), { url: '/api/queue/stop-all', method: 'POST' }],
     ['resumeAllDownloads', () => resumeAllDownloads(), { url: '/api/queue/resume-all', method: 'POST' }],
   ])('%s hits the queue route and returns the state', async (_name, call, expected) => {
@@ -990,6 +1010,19 @@ describe('jobs', () => {
     const fetchMock = stubFetch(jsonResponse({ ok: 1 }));
     await expect(call()).resolves.toEqual({ ok: 1 });
     expect(sentRequest(fetchMock)).toMatchObject({ url: api(path), method });
+  });
+
+  it('a yt-dlp update is started with or without the skipped version, and followed', async () => {
+    const fetchMock = stubFetch(jsonResponse({ started: true }), jsonResponse({ started: true }), jsonResponse({ running: true }),
+      jsonResponse({ error: 'busy' }, 500), jsonResponse({}, 500));
+    await upgradeYtdlp();
+    expect(sentRequest(fetchMock).body).toEqual({ retry_skipped: false });
+    await upgradeYtdlp(true);
+    expect(sentRequest(fetchMock, 1).body).toEqual({ retry_skipped: true });
+    await expect(fetchYtdlpUpdate()).resolves.toEqual({ running: true });
+    expect(sentRequest(fetchMock, 2)).toMatchObject({ url: api('/api/jobs/ytdlp-update'), method: 'GET' });
+    await expect(upgradeYtdlp()).rejects.toThrow('busy');
+    await expect(fetchYtdlpUpdate()).rejects.toThrow('Failed to load the yt-dlp update');
   });
 });
 

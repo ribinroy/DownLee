@@ -210,14 +210,15 @@ def test_a_queued_folder_pull_is_measured_in_the_background(db, handler, monkeyp
     measured = threading.Event()
     seen = {}
 
-    def waiting(source, create):
+    def waiting(source, create, target=None):
+        seen['dest'] = target['dest_base']
         return create('waiting', 1), False
     monkeypatch.setattr(download_queue, 'admit', waiting)
     monkeypatch.setattr(handler, '_measure_waiting',
                         lambda mid, path: (seen.update(mid=mid, path=path), measured.set()))
-    new = handler.start_download(REMOTE)
+    new = handler.start_download(REMOTE, dest='/mnt/films')
     assert new['status'] == 'waiting'
-    assert measured.wait(5) and seen == {'mid': new['message_id'], 'path': REMOTE}
+    assert measured.wait(5) and seen == {'dest': '/mnt/films', 'mid': new['message_id'], 'path': REMOTE}
 
 
 def test_measure_waiting_fills_the_size_of_a_waiting_pull_only(db, handler, monkeypatch, socket):
@@ -348,7 +349,9 @@ def test_an_error_mid_transfer_fails_the_pull_with_its_reason(db, handler, pull,
     handler._download(REMOTE, 'p-1', pull['dest_base'])
     record = db.get_download_by_message_id('p-1')
     assert record['status'] == 'failed' and 'reset by peer' in record['error']
-    assert socket[-1][1] == {'message_id': 'p-1', 'status': 'failed', 'error': 'Connection reset by peer'}
+    event = socket[-1][1]
+    assert event['status'] == 'failed' and event['error'] == 'Connection reset by peer'
+    assert event['error_info']['code'] == 'vps_dropped'
 
 
 def test_a_finished_video_is_handed_to_the_metadata_extractor(db, handler, sftp, tmp_path, monkeypatch):

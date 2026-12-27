@@ -12,18 +12,19 @@ the server's local time.
 import json
 import logging
 import shutil
-import subprocess
 import threading
 import time
 from datetime import datetime, timedelta
-from pathlib import Path
 
+from backend import heartbeat, ytdlp_update
 from backend.database import get_db
 
 logger = logging.getLogger(__name__)
 
 SETTINGS_KEY = 'job_schedules'
 TICK_SECONDS = 30
+# A thumbnail sync over a big library runs for hours; past this it is stuck.
+JOB_LIMIT_SECONDS = 12 * 3600
 # Monday=0 .. Sunday=6, matching datetime.weekday().
 ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
 
@@ -34,7 +35,8 @@ ALL_DAYS = [0, 1, 2, 3, 4, 5, 6]
 
 def run_sync_thumbnails():
     """Generate missing download thumbnails, clear orphans, fix DB counts, and
-    prune the file explorer's thumbnail cache."""
+    prune the file explorer's thumbnail cache, and empty the player's seek
+    previews (made again the next time a video is opened)."""
     import asyncio as _asyncio
     from backend.config import SCREENSHOTS_DIR
     from backend.file_meta import (
@@ -42,6 +44,7 @@ def run_sync_thumbnails():
         probe_video, extract_meta,
     )
     from backend.files import prune_thumb_cache
+    from backend import seek_previews
 
     db = get_db()
     downloads = db.get_all_downloads()
@@ -61,6 +64,9 @@ def run_sync_thumbnails():
         'explorer_kept': 0,
         'explorer_freed': 0,
         'explorer_migrated': 0,
+        # The player's seek-bar previews, all deleted (filled in at the end)
+        'seek_previews_deleted': 0,
+        'seek_previews_freed': 0,
     }
 
     loop = _asyncio.new_event_loop()
@@ -74,7 +80,8 @@ def run_sync_thumbnails():
             dl_id = dl['id']
             thumb_dir = SCREENSHOTS_DIR / str(dl_id)
             has_thumbs = thumb_dir.exists() and any(thumb_dir.glob('*.jpg'))
-            file_path = find_file(file_name, dl.get('downloaded_from'), dl.get('url'))
+            file_path = find_file(file_name, dl.get('downloaded_from'), dl.get('url'),
+                                  dl.get('subfolder'), dl.get('dest_base'))
 
             # File missing, thumbnails exist -> delete orphans
             if not file_path and has_thumbs:
@@ -132,27 +139,11 @@ def run_sync_thumbnails():
     stats['explorer_kept'] = explorer['kept']
     stats['explorer_freed'] = explorer['freed']
     stats['explorer_migrated'] = explorer.get('migrated', 0)
+
+    seek = seek_previews.clear()
+    stats['seek_previews_deleted'] = seek['deleted']
+    stats['seek_previews_freed'] = seek['freed']
     return stats
-
-
-def run_ytdlp_upgrade():
-    """pip-install --upgrade yt-dlp into the venv. Raises on failure."""
-    from backend.ytdlp_handler import YtdlpDownloader
-
-    ytdlp = YtdlpDownloader.YTDLP_PATH
-    venv_pip = str(Path(__file__).parent.parent / 'venv' / 'bin' / 'pip')
-
-    def version():
-        return subprocess.run([ytdlp, '--version'], capture_output=True,
-                              text=True, timeout=10).stdout.strip()
-
-    old_ver = version()
-    result = subprocess.run([venv_pip, 'install', '--upgrade', 'yt-dlp'],
-                            capture_output=True, text=True, timeout=300)
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip()[:500] or 'pip failed')
-    new_ver = version()
-    return {'old_version': old_ver, 'new_version': new_ver, 'upgraded': old_ver != new_ver}
 
 
 def run_check_files():
@@ -226,16 +217,11 @@ def _summarize_sync(stats):
     parts = []
     for key, label in (('generated', 'generated'), ('orphan_deleted', 'orphans removed'),
                        ('db_count_fixed', 'counts fixed'), ('explorer_pruned', 'explorer thumbs pruned'),
-                       ('explorer_migrated', 'explorer thumbs renamed to content keys')):
+                       ('explorer_migrated', 'explorer thumbs renamed to content keys'),
+                       ('seek_previews_deleted', 'seek previews cleared')):
         if stats.get(key):
             parts.append(f"{stats[key]} {label}")
     return ', '.join(parts) or 'nothing to do'
-
-
-def _summarize_ytdlp(result):
-    if result.get('upgraded'):
-        return f"upgraded {result.get('old_version')} -> {result.get('new_version')}"
-    return f"already up to date ({result.get('new_version')})"
 
 
 JOBS = {
@@ -250,8 +236,16 @@ JOBS = {
     },
     'ytdlp_upgrade': {
         'label': 'Upgrade yt-dlp',
-        'run': run_ytdlp_upgrade,
-        'summarize': _summarize_ytdlp,
+        'run': ytdlp_update.run,
+        'summarize': lambda outcome: outcome['message'],
+        'failed': lambda outcome: outcome['status'] in ytdlp_update.FAILURES,
+        # It can wait hours for a download to end, so not on the scheduler's
+        # own thread: the other jobs still have to run
+        'start': lambda: ytdlp_update.start(),
+        'running': ytdlp_update.running,
+        # On out of the box: sites change, and an old yt-dlp stops working.
+        # Sunday, an hour after the theme sync (which uses yt-dlp itself)
+        'default': {'enabled': True, 'time': '05:00', 'days': [6]},
     },
     'check_files': {
         'label': 'Check files on disk',
@@ -272,7 +266,13 @@ JOBS = {
 # Schedules
 # --------------------------------------------------------------------------
 
-_write_lock = threading.Lock()
+# Held from reading the schedules to writing them back: they are one blob, and
+# jobs finish on several threads
+_write_lock = threading.RLock()
+
+# What every job was saved as before some were on by default. Saving one job
+# writes them all, so this in the store means nobody chose it.
+_NEVER_CHOSEN = {'enabled': False, 'time': '03:00', 'days': ALL_DAYS, 'armed_at': None}
 
 
 def read_schedules():
@@ -289,10 +289,12 @@ def read_schedules():
     for job_id in JOBS:
         entry = stored.get(job_id) or {}
         default = JOBS[job_id].get('default') or {}
+        if not entry.get('chosen') and all(entry.get(k) == v for k, v in _NEVER_CHOSEN.items()):
+            entry = {k: v for k, v in entry.items() if k not in _NEVER_CHOSEN}
         schedules[job_id] = {
             'enabled': bool(entry.get('enabled', default.get('enabled', False))),
             'time': entry.get('time') or default.get('time') or '03:00',
-            'days': entry.get('days') if isinstance(entry.get('days'), list) else ALL_DAYS,
+            'days': entry.get('days') if isinstance(entry.get('days'), list) else default.get('days') or ALL_DAYS,
             'last_run': entry.get('last_run'),
             'last_status': entry.get('last_status'),
             'last_summary': entry.get('last_summary'),
@@ -300,6 +302,10 @@ def read_schedules():
             # save_schedule(). Kept apart from last_run so the UI never shows a
             # run that did not happen.
             'armed_at': entry.get('armed_at'),
+            # A run that couldn't do its work yet asks for another one then
+            'retry_at': entry.get('retry_at'),
+            # Whether somebody set this schedule, rather than it being a default
+            'chosen': bool(entry.get('chosen')),
             'options': _options(job_id, entry.get('options')),
         }
     return schedules
@@ -354,6 +360,11 @@ def save_schedule(job_id, enabled=None, at=None, days=None, options=None):
     if job_id not in JOBS:
         raise KeyError(job_id)
 
+    with _write_lock:
+        return _save_schedule(job_id, enabled, at, days, options)
+
+
+def _save_schedule(job_id, enabled, at, days, options):
     schedules = read_schedules()
     entry = schedules[job_id]
 
@@ -377,6 +388,9 @@ def save_schedule(job_id, enabled=None, at=None, days=None, options=None):
     # An options-only save leaves the schedule as it was, so it doesn't re-arm
     # (which would swallow a catch-up run for no reason).
     rescheduled = at is not None or days is not None or enabled is not None
+    if rescheduled:
+        entry['chosen'] = True
+        entry['retry_at'] = None
     if rescheduled and entry['enabled']:
         now = datetime.now()
         slot = _slot_today(entry, now)
@@ -405,16 +419,27 @@ def next_run(entry, now=None):
     slot = _slot_today(entry, now)
     if not slot:
         return None
+    retry = _retry_at(entry)
     for offset in range(0, 8):
         candidate = slot + timedelta(days=offset)
         if candidate.weekday() in days and candidate > now:
-            return candidate
+            return min(candidate, retry) if retry and retry > now else candidate
     return None
+
+
+def _retry_at(entry):
+    try:
+        return datetime.fromisoformat(entry.get('retry_at') or '')
+    except (ValueError, TypeError):
+        return None
 
 
 def _is_due(entry, now):
     if not entry.get('enabled'):
         return False
+    retry = _retry_at(entry)
+    if retry and now >= retry:
+        return True
     if now.weekday() not in (entry.get('days') or ALL_DAYS):
         return False
     slot = _slot_today(entry, now)
@@ -431,34 +456,40 @@ def _is_due(entry, now):
     return True
 
 
-def run_job(job_id, record=True):
+def run_job(job_id, record=True, **kwargs):
     """Run a job by id and, by default, record the outcome on its schedule.
 
     Used by both the API's "Run now" and the scheduler, so the two can never
     drift apart. Raises whatever the job raises; the caller decides how loud to
-    be about it.
+    be about it. A result can ask for another run with `retry_after` (seconds),
+    which happens only while the job is scheduled.
     """
     job = JOBS[job_id]
     started = datetime.now()
     try:
-        result = job['run']()
+        result = job['run'](**kwargs)
     except Exception as e:
         if record:
             _record(job_id, started, 'error', str(e)[:300])
         raise
     if record:
-        _record(job_id, started, 'ok', job['summarize'](result))
+        failed = job['failed'](result) if 'failed' in job else False
+        again = result.get('retry_after') if isinstance(result, dict) else None
+        _record(job_id, started, 'error' if failed else 'ok', job['summarize'](result)[:300],
+                retry_at=datetime.now() + timedelta(seconds=again) if again else None)
     return result
 
 
-def _record(job_id, when, status, summary):
-    schedules = read_schedules()
-    schedules[job_id].update({
-        'last_run': when.isoformat(),
-        'last_status': status,
-        'last_summary': summary,
-    })
-    _persist(schedules)
+def _record(job_id, when, status, summary, retry_at=None):
+    with _write_lock:
+        schedules = read_schedules()
+        schedules[job_id].update({
+            'last_run': when.isoformat(),
+            'last_status': status,
+            'last_summary': summary,
+            'retry_at': retry_at.isoformat() if retry_at else None,
+        })
+        _persist(schedules)
 
 
 class JobScheduler(threading.Thread):
@@ -472,30 +503,42 @@ class JobScheduler(threading.Thread):
     def __init__(self, interval=TICK_SECONDS):
         super().__init__(daemon=True, name='job-scheduler')
         self.interval = interval
-        self._stop = threading.Event()
+        self._stopping = threading.Event()
 
     def stop(self):
-        self._stop.set()
+        self._stopping.set()
 
     def run(self):
+        heartbeat.register('job_scheduler', every=self.interval)
         # A moment's grace so the first tick doesn't race database init.
         time.sleep(5)
-        while not self._stop.is_set():
+        while not self._stopping.is_set():
+            heartbeat.begin('job_scheduler')
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the thread must survive
                 logger.warning("job scheduler tick failed: %s", e)
-            self._stop.wait(self.interval)
+                heartbeat.fail('job_scheduler', e)
+            heartbeat.end('job_scheduler')
+            self._stopping.wait(self.interval)
 
     def tick(self, now=None):
         now = now or datetime.now()
         for job_id, entry in read_schedules().items():
             if not _is_due(entry, now):
                 continue
+            job = JOBS[job_id]
+            if 'start' in job:
+                # Recorded when it ends, so it stays due while it runs
+                if not job['running']():
+                    logger.info("starting scheduled job %s", job_id)
+                    job['start']()
+                continue
             logger.info("running scheduled job %s", job_id)
             print(f"⏰ Running scheduled job: {JOBS[job_id]['label']}")
             try:
-                run_job(job_id)
+                with heartbeat.doing('job_scheduler', JOBS[job_id]['label'], JOB_LIMIT_SECONDS):
+                    run_job(job_id)
             except Exception as e:  # noqa: BLE001 - one bad job must not stop the rest
                 logger.warning("scheduled job %s failed: %s", job_id, e)
                 print(f"⚠️  Scheduled job {job_id} failed: {e}")

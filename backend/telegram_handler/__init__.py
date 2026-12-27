@@ -9,7 +9,9 @@ import re
 import subprocess
 from datetime import datetime
 from telethon import TelegramClient, events, utils as tg_utils
-from telethon.errors import SessionPasswordNeededError
+from telethon.errors import (
+    FileReferenceExpiredError, FilerefUpgradeNeededError, SessionPasswordNeededError,
+)
 from telethon.tl.types import User as TgUser
 from backend.config import (
     API_ID, API_HASH, CHAT_ID, DOWNLOAD_DIR, MAX_RETRIES, SESSION_FILE,
@@ -18,8 +20,9 @@ from backend.config import (
 from backend.database import get_db
 from backend.utils import human_readable_size, get_media_folder
 from backend.web_app import get_socketio
-from backend import metrics
+from backend import errors, heartbeat, metrics
 from backend.file_meta import poll_and_extract_meta, is_video_file
+from backend.bandwidth import limiter
 
 CHANNELS_SETTING_KEY = 'telegram_channels'
 API_SETTING_KEY = 'telegram_api'
@@ -71,6 +74,7 @@ class TelegramDownloader:
 
     def __init__(self, download_tasks, skip_greeting=False):
         self.download_tasks = download_tasks
+        self.restart_errors = {}  # message id -> why its last restart was refused
 
         # Mute the "reporting for duty" message for this start only. Consumed
         # once, so a later web login in the same process still greets.
@@ -510,10 +514,8 @@ class TelegramDownloader:
         """Emit status change for a specific download"""
         socketio = get_socketio()
         if socketio:
-            data = {'message_id': str(message_id), 'status': status}  # String to avoid JS precision loss
-            if error:
-                data['error'] = error
-            socketio.emit('download:status', data)
+            # String id to avoid JS precision loss
+            socketio.emit('download:status', errors.status_payload(str(message_id), status, error, 'telegram'))
         if status == 'done':
             from backend.movie_folders import download_event
             download_event(message_id, 'done')
@@ -597,15 +599,18 @@ class TelegramDownloader:
             logging.error(f"No DB record for message_id={message_id}")
             return False
 
+        self.restart_errors.pop(message_id, None)
         chat_id = int(download['chat_id']) if download.get('chat_id') else self.default_chat_id()
         try:
             msg = await self.client.get_messages(chat_id, ids=message_id)
         except Exception as e:
             logging.error(f"Failed to fetch Telegram message {message_id}: {e}")
+            self.restart_errors[message_id] = errors.reason(e)
             return False
 
         if not msg or not msg.file:
             logging.error(f"Message {message_id} has no file attachment")
+            self.restart_errors[message_id] = 'The Telegram message is gone or has no file any more'
             return False
 
         # Determine download path from DB record
@@ -680,6 +685,17 @@ class TelegramDownloader:
                 if file_path:
                     await generate_thumbnails(download.get('id'), str(file_path), duration)
 
+    async def _fresh_media(self, message_id):
+        """The message's media with a new file reference, or None."""
+        download = get_db().get_download_by_message_id(message_id) or {}
+        chat_id = int(download['chat_id']) if download.get('chat_id') else self.default_chat_id()
+        try:
+            msg = await self.client.get_messages(chat_id, ids=message_id)
+        except Exception as e:  # noqa: BLE001 - the retry goes ahead regardless
+            logging.error(f"Failed to refresh Telegram message {message_id}: {e}")
+            return None
+        return msg.media if msg else None
+
     async def safe_download(self, event, path, entry, is_restart=False):
         """Downloads the media safely with live progress using chunk-based iteration."""
         db = get_db()
@@ -710,6 +726,8 @@ class TelegramDownloader:
 
         try:
             total_bytes = event.file.size or 0
+            media = event.media
+            error_msg = None
 
             for attempt in range(1, MAX_RETRIES + 1):
                 if attempt > 1:
@@ -730,13 +748,17 @@ class TelegramDownloader:
                     partial.parent.mkdir(parents=True, exist_ok=True)
                     with open(path, mode) as f:
                         async for chunk in self.client.iter_download(
-                            event.media,
+                            media,
                             offset=resume_offset,
                             file_size=total_bytes,
                             request_size=524288,  # 512KB chunks
                         ):
                             f.write(chunk)
                             downloaded += len(chunk)
+                            # The shared speed limit. Telethon asks for the next
+                            # chunk only once this returns, so no request is
+                            # left waiting for an answer meanwhile.
+                            await limiter.acquire_async(len(chunk), key=message_id)
 
                             # Progress reporting (throttled to 1/sec)
                             now = datetime.now()
@@ -794,9 +816,14 @@ class TelegramDownloader:
                     metrics.record_download_stopped('telegram')
                     return
                 except Exception as e:
-                    error_msg = f"Attempt {attempt}/{MAX_RETRIES} failed: {str(e)}"
+                    error_msg = f"Attempt {attempt}/{MAX_RETRIES} failed: {errors.reason(e)}"
                     db.update_download_by_message_id(message_id, error=error_msg)
                     logging.error(error_msg)
+                    if isinstance(e, (FileReferenceExpiredError, FilerefUpgradeNeededError)):
+                        # Telegram's handle on the file lasts some hours, which
+                        # a speed-limited download can outlive. Retrying with
+                        # the same one never works; the message has a new one.
+                        media = await self._fresh_media(message_id) or media
                     # Back off rather than burning every attempt in half a
                     # minute: most failures here are the uplink dropping, and
                     # the retries are worth nothing if they all land while it
@@ -806,7 +833,7 @@ class TelegramDownloader:
 
             # All retries exhausted
             db.update_download_by_message_id(message_id, status='failed', speed=0, pending_time=None)
-            self.emit_status(message_id, 'failed')
+            self.emit_status(message_id, 'failed', error_msg)
             if entry.get("_status_msg_id"):
                 await self.edit_status_message(event, entry, "Failed")
             metrics.record_download_failed('telegram', 'max_retries')
@@ -880,7 +907,8 @@ class TelegramDownloader:
             chat_id=event.chat_id,
             queue_position=position,
             subfolder=subfolder,
-        ))
+        ), target={'message_id': event.id, 'file': filename, 'downloaded_from': 'telegram',
+                   'subfolder': subfolder, 'total_bytes': event.file.size or 0})
 
         # Emit new download event
         self.emit_new_download(new_download)
@@ -892,7 +920,10 @@ class TelegramDownloader:
             # re-fetches the message and edits this reply to "Downloading".
             try:
                 place = (new_download.get('queue_position') or 0) + 1
-                msg = await event.reply(f"⏳ Status: Waiting (#{place} in queue)")
+                from backend.disk_guard import reason_for
+                hold = reason_for(event.id)
+                msg = await event.reply(f"⏳ Status: Waiting (#{place} in queue)"
+                                        + (f"\n💾 {hold['message']}" if hold else ""))
                 db.update_download_by_message_id(event.id, chat_id=event.chat_id, status_msg_id=msg.id)
             except Exception as e:
                 logging.error(f"Failed to send queued status message: {e}")
@@ -1143,7 +1174,7 @@ class TelegramDownloader:
                 await self._safe_edit(msg, f"✅ `{name}` downloaded to DownLee")
                 return
             if status in ('failed', 'stopped'):
-                err = dl.get('error')
+                err = errors.in_words(dl.get('error'), 'vps')
                 await self._safe_edit(
                     msg, f"❌ `{name}` DownLee download {status}" + (f": {err}" if err else ""))
                 return
@@ -1350,6 +1381,7 @@ class TelegramDownloader:
                 await client.run_until_disconnected()
             except Exception as e:
                 logging.error(f"Telegram client error: {e}")
+                heartbeat.observe('telegram', e, secrets=[self.api_hash])
             self.authorized = False
             if not self._stopping:
                 await asyncio.sleep(2)

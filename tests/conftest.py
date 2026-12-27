@@ -13,6 +13,7 @@ Two rules the whole suite depends on:
 import os
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -166,6 +167,19 @@ class _RecordingWorker:
         return {'current': None, 'running': [], 'recent': [],
                 'queued': [{'kind': k[0], 'target': k[1]} for k, _f, _a in self.jobs if k[0] != 'event']}
 
+    def health(self):
+        return {'threads': 0, 'alive': 0, 'running': 0, 'running_since': None, 'waiting': len(self.jobs),
+                'waiting_since': None, 'started_at': None, 'ended_at': None, 'failures': 0, 'last_error': None}
+
+    @contextmanager
+    def hold(self, paths):
+        yield
+
+    def take_themes(self, folder):
+        taken = [j for j in self.jobs if j[0][0] == 'theme' and (j[0][1] + '/').startswith(folder + '/')]
+        self.jobs = [j for j in self.jobs if j not in taken]
+        return [{'target': k[1], 'force': a[2]} for k, _f, a in taken]
+
     def keys(self):
         return [k for k, _f, _a in self.jobs]
 
@@ -192,6 +206,74 @@ def movie_worker(monkeypatch):
         return True
     monkeypatch.setattr(movie_folders, '_cut', fake_cut)
     return worker
+
+
+@pytest.fixture(autouse=True)
+def media_worker(monkeypatch):
+    """The Jellyfin/Plex worker without its thread, and with every request
+    refused: a test that wants a server fakes `media_servers._request`."""
+    from backend import media_servers
+
+    def no_network(method, url, headers, body=None):
+        raise AssertionError(f'unexpected request: {method} {url}')
+    worker = media_servers.RefreshWorker(autostart=False)
+    monkeypatch.setattr(media_servers, '_worker', worker)
+    monkeypatch.setattr(media_servers, '_request', no_network)
+    return worker
+
+
+@pytest.fixture(autouse=True)
+def ytdlp_env(monkeypatch, tmp_path):
+    """Nothing may ever update the yt-dlp this checkout really uses: it looks
+    in an empty folder, pip is refused, and starting an update (the job is on
+    by default, so any scheduler tick can) is only recorded."""
+    from types import SimpleNamespace
+    from backend import ytdlp_update
+    from backend.ytdlp_gate import gate
+
+    def no_pip(self, *args, **kw):
+        raise AssertionError(f'unexpected pip call: {args}')
+    env = SimpleNamespace(starts=[], real_start=ytdlp_update.start, real_pip=ytdlp_update.Installation._pip,
+                          venv=tmp_path / 'ytdlp-venv')
+    monkeypatch.setattr(ytdlp_update, '_installation',
+                        lambda: ytdlp_update.Installation(env.venv / 'bin' / 'yt-dlp'))
+    monkeypatch.setattr(ytdlp_update.Installation, '_pip', no_pip)
+    monkeypatch.setattr(ytdlp_update, 'start', lambda **kw: env.starts.append(kw) or True)
+    yield env
+    inside, gate._inside, gate._closed = gate._inside, 0, False
+    assert not inside, 'a yt-dlp run never left the gate'
+
+
+@pytest.fixture(autouse=True)
+def _reset_speed_limiter():
+    """The speed limiter is process-global and caches its settings, which
+    would otherwise carry one test's limit into the next one's downloads."""
+    from backend.bandwidth import limiter
+    limiter.reset()
+    yield
+    limiter.reset()
+
+
+@pytest.fixture(autouse=True)
+def _reset_status():
+    """What workers reported and what was checked is process-global."""
+    from backend import heartbeat, status
+    heartbeat.reset()
+    status.reset()
+    yield
+    heartbeat.reset()
+    status.reset()
+
+
+@pytest.fixture(autouse=True)
+def roomy_disks(monkeypatch):
+    """Every disk has 5 TB free unless a test says otherwise, so nothing
+    depends on how full the machine running the suite is."""
+    from backend import disk_guard
+    disk_guard.reset()
+    monkeypatch.setattr(disk_guard, '_read_space', lambda path: (10 * 1024 ** 4, 5 * 1024 ** 4))
+    yield
+    disk_guard.reset()
 
 
 @pytest.fixture(autouse=True)

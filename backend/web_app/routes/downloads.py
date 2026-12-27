@@ -3,13 +3,14 @@ import json
 import asyncio
 import posixpath
 import jwt
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from flask import jsonify, request, send_from_directory, Response
 from backend.config import JWT_SECRET
 from backend.database import get_db
 from backend import metrics
 from backend import download_queue
+from backend import media_servers
 from backend.web_app.base import (
     token_required, get_socketio, get_web_app,
     JWT_EXPIRY_DAYS, PASSWORD_CHANGE_ALLOWED_PATHS, FRONTEND_DIST,
@@ -20,6 +21,7 @@ from backend.web_app.torrent import (
 )
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
 from backend.web_app.helpers import candidate_file_paths
+from backend.errors import with_info
 
 
 class DownloadRoutesMixin:
@@ -43,6 +45,8 @@ class DownloadRoutesMixin:
         # the way out clears it, so it is put back with 'waiting'
         current = db.get_download_by_message_id(message_id) if requeue else None
         rank = current.get('queue_position') if current else None
+        if requeue and (not current or current.get('status') != 'downloading'):
+            return None  # finished or stopped in the meantime: nothing to send back
 
         # Check if it's a yt-dlp download (UUID format) or Telegram (numeric string)
         is_uuid = '-' in message_id
@@ -88,18 +92,28 @@ class DownloadRoutesMixin:
                     self.telegram_downloader.loop
                 )
 
+        if requeue:
+            # It may have finished, or been paused, stopped or deleted by the
+            # user, while it was being stopped - that outcome stands. (Only a
+            # UUID download's own handler writes 'stopped' on the way out.)
+            now = db.get_download_by_message_id(message_id) or {}
+            if (now.get('deleted_at') or now.get('status') in ('done', 'paused')
+                    or (not is_uuid and now.get('status') == 'stopped')):
+                return None
+
         status = 'waiting' if requeue else 'stopped'
-        extra = {'queue_position': rank} if requeue else {}
+        extra = {'queue_position': rank, 'error': None} if requeue else {}
         db.update_download_by_message_id(message_id, status=status, speed=0, **extra)
         self.emit_status(message_id, status)
         return None
 
-    def _restart_vps_pull(self, download):
+    def _restart_vps_pull(self, download, keep_schedule=False):
         """Start a stopped/paused VPS pull again through the queue - the
-        retry button's path. -> (started|waiting, None) or (None, error)"""
+        retry button's path (`keep_schedule`: not before a start time it still
+        has). -> (started|waiting, None) or (None, error)"""
         from backend.resume import resume_download
         previous = download["status"]
-        if download_queue.admit_existing(download) == 'queued':
+        if download_queue.admit_existing(download, keep_schedule) == 'queued':
             return "waiting", None
         if resume_download(download):
             return "started", None
@@ -155,7 +169,7 @@ class DownloadRoutesMixin:
                 return jsonify({"error": "Only VPS transfers have a file list"}), 400
             if not self.vps_downloader:
                 return jsonify({"error": "VPS downloader not available"}), 503
-            return jsonify(self.vps_downloader.file_listing(download))
+            return jsonify(with_info(self.vps_downloader.file_listing(download), 'vps'))
 
         @self.app.route("/api/downloads/<int:download_id>/files/status", methods=["POST"])
         @token_required
@@ -194,7 +208,8 @@ class DownloadRoutesMixin:
             if result["running"]:
                 pass  # the transfer applies it live and settles its own status
             elif file_state is None and status in ("failed", "stopped", "paused", "done"):
-                restarted, error = self._restart_vps_pull(db.get_download_by_id(download_id))
+                restarted, error = self._restart_vps_pull(
+                    db.get_download_by_id(download_id), keep_schedule=True)
                 if error:
                     return jsonify({"error": error, "file_status": result["file_status"]}), 500
                 status = "waiting" if restarted == "waiting" else "downloading"
@@ -210,8 +225,31 @@ class DownloadRoutesMixin:
                     db.update_download_by_message_id(message_id, status=status, speed=0, pending_time=None)
                 if status != download["status"]:
                     self.emit_status(message_id, status)
+                    if status == "done":
+                        # Settled here, not by the transfer: tell Jellyfin/Plex too
+                        media_servers.download_finished(message_id)
                     download_queue.kick()
             return jsonify({"file_status": result["file_status"], "status": status, "restarted": restarted})
+
+        @self.app.route("/api/downloads/<int:download_id>/rename", methods=["GET", "POST"])
+        @token_required
+        def download_rename_route(download_id):
+            """GET: what a rename would touch - {name, ext, is_dir, path,
+            folder, sidecars} - or why it can't be done.
+            POST {name}: rename the file (or folder) on disk and the record;
+            the extension is kept. The path is never taken from the client.
+            -> {renamed, download, path, folder, sidecars, note}"""
+            from backend import download_rename
+            from backend.files import FsError
+            try:
+                if request.method == "GET":
+                    return jsonify(download_rename.describe(download_id))
+                result = download_rename.rename_download(
+                    download_id, (request.get_json(silent=True) or {}).get("name"))
+                self._annotate_downloads([result["download"]])
+                return jsonify(result)
+            except FsError as e:
+                return jsonify({"error": e.message}), e.status
 
         @self.app.route("/api/retry", methods=["POST"])
         @token_required
@@ -221,7 +259,7 @@ class DownloadRoutesMixin:
             The work itself lives in backend/resume.py, shared with the network
             watchdog, so a retry the user asks for and one the watchdog does
             after a reconnect are the same code path."""
-            from backend.resume import resume_download
+            from backend.resume import resume_download, restart_failure
             data = request.json
             download_id = data.get("id")
             if download_id is None:
@@ -237,9 +275,13 @@ class DownloadRoutesMixin:
             if download_queue.admit_existing(download) == 'queued':
                 return jsonify({"status": "waiting"})
             if not resume_download(download):
-                get_db().update_download_by_message_id(download["message_id"], status=previous)
-                self.emit_status(download["message_id"], previous)
-                return jsonify({"error": "Failed to restart the download"}), 500
+                # The row goes back to how it was, its error included
+                source = download.get("downloaded_from")
+                get_db().update_download_by_message_id(
+                    download["message_id"], status=previous, error=download.get("error"))
+                self.emit_status(download["message_id"], previous, download.get("error"), source)
+                error = restart_failure(download) or "Failed to restart the download"
+                return jsonify(with_info({"error": error}, source)), 500
             return jsonify({"status": "ok"})
 
         @self.app.route("/api/stop", methods=["POST"])
@@ -312,14 +354,16 @@ class DownloadRoutesMixin:
                 )
                 try:
                     success = future.result(timeout=30)
-                    error = None if success else "Failed to restart download from Telegram"
+                    from backend.resume import restart_failure
+                    error = None if success else (
+                        restart_failure(download or {}) or "Failed to restart download from Telegram")
                 except Exception as e:
                     error = f"Failed to restart download: {str(e)}"
                 if error:
                     # Give back the slot admit_existing() took for it
                     db.update_download_by_message_id(message_id, status='paused', speed=0)
                     self.emit_status(message_id, 'paused')
-                    return jsonify({"error": error}), 500
+                    return jsonify(with_info({"error": error}, "telegram")), 500
 
             db.update_download_by_message_id(message_id, status='downloading', speed=0)
             self.emit_status(message_id, 'downloading')
@@ -364,7 +408,10 @@ class DownloadRoutesMixin:
             # Delete the physical file if requested
             if delete_file:
                 download = db.get_download_by_message_id(message_id)
-                if download and download.get("file"):
+                # An unfinished audio download has nothing under its name yet:
+                # a file called that is another one's
+                unfinished_audio = download and download.get("audio") and download.get("status") != "done"
+                if download and download.get("file") and not unfinished_audio:
                     file_name = download["file"]
                     possible_paths = candidate_file_paths(download, file_name)
 
@@ -389,6 +436,11 @@ class DownloadRoutesMixin:
 
             # Soft delete from database
             db.delete_download_by_message_id(message_id)
+            if dl_for_thumbs and dl_for_thumbs.get("audio"):
+                # After the delete is recorded: a yt-dlp still on its way out
+                # then clears up what it writes from here on
+                from backend import audio
+                audio.discard(dl_for_thumbs)
             self.emit_deleted(message_id)
             download_queue.kick()
             return jsonify({"status": "deleted"})
@@ -428,13 +480,38 @@ class DownloadRoutesMixin:
         @self.app.route("/api/queue/start-now", methods=["POST"])
         @token_required
         def api_queue_start_now():
-            """Body: {message_id} - start a waiting download now, past the limits."""
+            """Body: {message_id} - start a waiting download now, past the limits
+            (not past the disk guard: 400 with the reason)."""
             message_id = (request.json or {}).get("message_id")
             if not message_id:
                 return jsonify({"error": "message_id is required"}), 400
             ok, error = download_queue.start_now(str(message_id))
             if not ok:
                 return jsonify({"error": error}), 400
+            return jsonify(download_queue.snapshot())
+
+        @self.app.route("/api/queue/start-at", methods=["PUT"])
+        @token_required
+        def api_queue_start_at():
+            """Body: {message_id, start_at} - when a waiting download starts: an
+            ISO time with its offset, or null for its normal turn."""
+            data = request.json or {}
+            message_id = data.get("message_id")
+            if not message_id or "start_at" not in data:
+                return jsonify({"error": "message_id and start_at are required"}), 400
+            try:
+                when = download_queue.parse_start_at(data["start_at"])
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+            ok, error = download_queue.set_start_at(str(message_id), when)
+            if not ok:
+                return jsonify({"error": error}), 400
+            tg = self.telegram_downloader
+            if '-' not in str(message_id) and tg and tg.loop:
+                # The reply in the chat says "waiting"; say until when
+                until = f" until {when.replace(tzinfo=timezone.utc).astimezone():%d %b %H:%M}" if when else ""
+                asyncio.run_coroutine_threadsafe(
+                    tg.update_status_message(int(message_id), f"Waiting{until}"), tg.loop)
             return jsonify(download_queue.snapshot())
 
         @self.app.route("/api/queue/stop-all", methods=["POST"])

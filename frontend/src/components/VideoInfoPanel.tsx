@@ -3,6 +3,7 @@ import { X, Film, AudioLines, Captions, FileText, ListOrdered, Loader2 } from 'l
 import { useMediaInfo } from '../hooks/useMisc';
 import { useErrorToast } from '../lib/notify';
 import type { MediaSource, MediaStream } from '../api/mediaInfo';
+import { trapTab } from '../utils/player';
 import { fileRows, streamRows, streamHeading, summaryLine, formatClock, type Row } from '../utils/mediaInfo';
 
 interface VideoInfoPanelProps {
@@ -67,7 +68,7 @@ export function VideoInfoPanel({ source, name, onClose }: VideoInfoPanelProps) {
 
   return (
     <div
-      className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-6 bg-black/70 backdrop-blur-sm"
+      className="absolute inset-0 z-30 flex items-center justify-center p-3 sm:p-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/70 backdrop-blur-sm"
       onClick={onClose}
     >
       <div
@@ -76,7 +77,7 @@ export function VideoInfoPanel({ source, name, onClose }: VideoInfoPanelProps) {
         aria-label="Video details"
         className="relative w-full max-w-2xl max-h-full flex flex-col bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl"
         onClick={e => e.stopPropagation()}
-        onKeyDown={e => e.stopPropagation()}
+        onKeyDown={e => { e.stopPropagation(); trapTab(e, e.currentTarget); }}
       >
         <div className="flex items-start gap-3 p-4 border-b border-slate-700/70 shrink-0">
           <div className="min-w-0 flex-1">
@@ -86,7 +87,7 @@ export function VideoInfoPanel({ source, name, onClose }: VideoInfoPanelProps) {
           <button
             ref={closeRef}
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 shrink-0"
+            className="w-11 h-11 -m-1.5 flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-700 shrink-0"
             title="Close (Esc)"
             aria-label="Close details"
           >

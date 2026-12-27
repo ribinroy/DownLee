@@ -1,3 +1,5 @@
+import type { AudioFormat, AudioQuality } from '../utils/audio';
+
 export interface FileMeta {
   video?: {
     codec: string;
@@ -17,6 +19,16 @@ export interface FileMeta {
   format?: string;
 }
 
+/** An error in plain words (backend/errors.py). Absent for one the server
+ *  doesn't recognise: that is shown exactly as it is. */
+export interface ErrorInfo {
+  code: string;
+  title: string;
+  hint: string;
+  /** What would fix it. `tab` is a settings tab id, for `settings`. */
+  action: { kind: 'settings' | 'retry' | 'upgrade_ytdlp' | 'quality'; tab?: string; label: string } | null;
+}
+
 export interface Download {
   id: number;
   message_id: string | null;  // UUID for yt-dlp or Telegram message ID as string
@@ -25,6 +37,8 @@ export interface Download {
   progress: number;
   speed: number;
   error: string | null;
+  /** What `error` means, when the server knows. */
+  error_info?: ErrorInfo | null;
   updated_at: string;
   created_at: string;
   downloaded_bytes: number;
@@ -44,7 +58,22 @@ export interface Download {
   thumb_count: number;  // Number of thumbnail images available
   hidden?: boolean;  // Computed: source/watchfolder is secured
   dest_folder?: string | null;  // Computed: configured destination folder
+  dest_base?: string | null;  // The folder it was started with, where that isn't its source's
+  /** Only the sound was asked for; null/absent = a normal download. */
+  audio?: { format: AudioFormat; quality: AudioQuality } | null;
   queue_position?: number | null;  // Place in the download queue while waiting
+  /** /api/queue only: why this waiting download is held back by its disk. */
+  hold?: DiskHold | null;
+  /** "Download later": not before this time (UTC); null = its normal turn. */
+  start_at?: string | null;
+}
+
+/** A waiting download its disk has no room for (backend/disk_guard.py). */
+export interface DiskHold {
+  /** `low`: the disk is below its minimum; `size`: this one doesn't fit. */
+  kind: 'low' | 'size';
+  disk: string;
+  message: string;
 }
 
 /** Which handler a download belongs to, as the download queue counts them. */
@@ -59,6 +88,8 @@ export interface QueueState {
   /** Downloads holding a slot right now, oldest first. */
   running: Download[];
   waiting: Download[];
+  /** Waiting for a set start time, next first - not in the line yet. */
+  scheduled?: Download[];
   /** Stopped + paused downloads - what "resume all" would bring back. */
   resumable: number;
 }
@@ -83,6 +114,7 @@ export interface VideoFormat {
 export interface UrlCheckResult {
   supported: boolean;
   error?: string;
+  error_info?: ErrorInfo;
   title?: string;
   duration?: number;
   filesize?: number;
@@ -90,6 +122,17 @@ export interface UrlCheckResult {
   uploader?: string;
   formats?: VideoFormat[];
   best_format_id?: string;
+  /** The link's sound, for "audio only"; null when it has none. */
+  audio?: {
+    /** It has AAC, which goes into an M4A as it is. */
+    aac: boolean;
+    /** There is no picture: a song or a podcast. */
+    only: boolean;
+    /** Bytes to fetch per format, where known. */
+    size: Record<AudioFormat, number | null>;
+    /** Where it is saved unless another folder is picked. */
+    folder: string;
+  } | null;
 }
 
 export interface Stats {
@@ -107,6 +150,12 @@ export interface Stats {
   waiting_count?: number;
   /** Running/waiting downloads whose size isn't known yet (not in the totals). */
   unsized_count?: number;
+  /** Downloads put off to a set time - in none of the figures above. */
+  scheduled_bytes?: number;
+  scheduled_count?: number;
+  scheduled_unsized?: number;
+  /** When the next of them starts. */
+  next_start_at?: string | null;
   /** Seconds until the whole queue finishes at the current speed; null when nothing is moving. */
   eta_seconds?: number | null;
   downloaded_count: number;

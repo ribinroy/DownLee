@@ -11,7 +11,7 @@ import posixpath
 from pathlib import Path
 
 from backend.database import get_db
-from backend.web_app.helpers import local_copy_exists
+from backend.web_app.helpers import local_copy_exists, pulled_copies
 from backend.web_app.torrent import read_torrent_settings
 
 # Already on the home server, though no transfer record says so - pulled as
@@ -92,8 +92,22 @@ def fully_on_disk(t, client):
     size = t.get("total_size") or 0
     path = torrent_remote_path(t)
     on_disk = posixpath.basename(path.rstrip("/"))
-    return bool((t.get("percent_done") or 0) >= 100 and size and on_disk
-                and local_size(local_base(client, path) / on_disk) >= size)
+    if (t.get("percent_done") or 0) < 100 or not size or not on_disk:
+        return False
+    folder = local_base(client, path) / on_disk
+    have = local_size(folder)
+    if have < size:
+        # Files pulled one by one into a folder that was renamed since
+        have += sum(local_size(p) for p in pulled_copies(path).values() if folder not in p.parents)
+    return have >= size
+
+
+def pulled_folder(t, record):
+    """Where the whole-torrent pull `record` put the torrent's folder, under
+    whatever name it has now; None without one on disk."""
+    from backend.rename import find_current_path
+    path = find_current_path(record) if record else None
+    return path if path and path.is_dir() else None
 
 
 def downlee_block(dl):

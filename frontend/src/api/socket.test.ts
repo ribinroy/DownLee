@@ -73,12 +73,14 @@ describe('connectSocket', () => {
     expect(last().handlers.has('queue:changed')).toBe(false);
     disconnectSocket();
 
-    const h = { ...handlers(), onFileCount: vi.fn(), onQueueChanged: vi.fn() };
+    const h = { ...handlers(), onFileCount: vi.fn(), onQueueChanged: vi.fn(), onDiskHold: vi.fn() };
     connectSocket(h);
     last().fire('download:files', { message_id: '1', file_count: 3 });
     expect(h.onFileCount).toHaveBeenCalledWith({ message_id: '1', file_count: 3 });
     last().fire('queue:changed');
     expect(h.onQueueChanged).toHaveBeenCalledTimes(1);
+    last().fire('disk:hold', { disk: '/mnt/a', held: true });
+    expect(h.onDiskHold).toHaveBeenCalledWith({ disk: '/mnt/a', held: true });
   });
 
   it('logs a connection error instead of throwing', () => {

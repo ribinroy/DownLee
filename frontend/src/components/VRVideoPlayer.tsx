@@ -1,11 +1,12 @@
 import { useRef, useEffect, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { Play, Pause, Glasses, Maximize, Minimize, Volume2, Volume1, VolumeX } from 'lucide-react';
 import { splitProjection, wrapSubtitle, fitFlatPlane, fisheyeUv, FISHEYE_FOV, type Projection, type Stereo } from '../utils/vr';
 import {
-  SEEK_STEP, TapDetector, tapZone, inVolumeZone, swipeDirection, swipeVolume, wheelFov, pinchFov, zoomFactor,
+  SEEK_STEP, DOUBLE_TAP_MS, TapDetector, tapZone, inVolumeZone, swipeDirection, swipeVolume, wheelFov, pinchFov, zoomFactor,
 } from '../utils/playerGestures';
+import { seekTo, setVolume, togglePlay } from '../utils/player';
+import type { XrControl } from './player/PlayerControls';
 
 interface VRVideoPlayerProps {
   /** The player's own <video>, kept playing across projection switches. */
@@ -16,22 +17,24 @@ interface VRVideoPlayerProps {
   fisheyeFov?: number;
   /** Current subtitle cue, drawn on a plane in front of the viewer. */
   subtitle: string;
-  /** Fullscreen is the parent player's (toolbar included); the overlay only mirrors it. */
-  fullscreen?: boolean;
-  onToggleFullscreen?: () => void;
+  /** Lift the subtitle clear of the controls, where they cover its usual place. */
+  raiseSubtitle?: boolean;
+  /** A single tap by touch or pen: the player shows or hides its controls. */
+  onTap?: () => void;
+  /** Told when the browser offers a headset, and when a session starts or ends. */
+  onXr?: (xr: XrControl | null) => void;
 }
+
+/**
+ * The picture, and only that: draws the shared <video> on a plane or sphere,
+ * with the gestures made on it and the headset session. The controls are
+ * `player/PlayerControls`, drawn over it.
+ */
 
 // Layers: three's WebXR camera enables layer 1 on the left eye and 2 on the
 // right, so a stereo file is two hemispheres, one per layer, each mapped to
 // its half of the frame. Mono content sits on layer 0, which every camera
 // sees. The desktop camera also takes layer 1, so it shows the left eye.
-// Imperative <video> writes live here: the element arrives as a prop, and the
-// React compiler's lint treats a write to a prop as a mutation.
-const seekTo = (v: HTMLVideoElement, t: number) => { v.currentTime = t; };
-const setVolume = (v: HTMLVideoElement, vol: number) => { v.volume = vol; };
-const setMuted = (v: HTMLVideoElement, muted: boolean) => { v.muted = muted; };
-const setRate = (v: HTMLVideoElement, rate: number) => { v.playbackRate = rate; };
-
 /**
  * Swipe up/down on the right third to set the volume. Switched off for now:
  * a vertical drag there turned the sphere-look into a volume change too
@@ -48,8 +51,6 @@ const FOV = 75;
 // than the sphere, further than the subtitle plane (20, parented to the
 // camera, drawn on top regardless).
 const FLAT_DISTANCE = 30;
-
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
 /** Squeeze full-frame UVs onto one eye's half of a stereo frame. */
 function halveUv(uv: THREE.BufferAttribute, stereo: Stereo, eye: 'left' | 'right') {
@@ -109,6 +110,14 @@ function eyeGeometry(layout: '180' | '360', stereo: Stereo, eye: 'left' | 'right
 // camera, so it stays in front of you however you turn - in the headset too.
 const SUB_W = 1024;
 const SUB_H = 320;
+const SUB_DISTANCE = 20;
+const SUB_PLANE_W = 18.6;
+const SUB_Y = -6.5;
+// Where the controls' two rows end up in a view this short (a phone on its
+// side) the subtitle would sit behind them; this is
+// the gap between the big play button and the seek bar.
+const SHORT_VIEW = 500;
+const SUB_Y_RAISED = -5.3;
 
 function drawSubtitle(canvas: HTMLCanvasElement, text: string) {
   const ctx = canvas.getContext('2d');
@@ -116,8 +125,15 @@ function drawSubtitle(canvas: HTMLCanvasElement, text: string) {
   ctx.clearRect(0, 0, SUB_W, SUB_H);
   const lines = wrapSubtitle(text);
   if (!lines.length) return;
-  const size = lines.length > 3 ? 40 : 52;
-  ctx.font = `600 ${size}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  const font = (px: number) => `600 ${px}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  let size = lines.length > 3 ? 40 : 52;
+  ctx.font = font(size);
+  // A full line in a wide font is broader than the canvas: shrink, don't cut
+  const widest = Math.max(...lines.map(line => ctx.measureText(line).width));
+  if (widest > SUB_W - 40) {
+    size = Math.floor((size * (SUB_W - 40)) / widest);
+    ctx.font = font(size);
+  }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.lineJoin = 'round';
@@ -132,7 +148,7 @@ function drawSubtitle(canvas: HTMLCanvasElement, text: string) {
   });
 }
 
-export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, subtitle, fullscreen = false, onToggleFullscreen }: VRVideoPlayerProps) {
+export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, subtitle, raiseSubtitle = false, onTap, onXr }: VRVideoPlayerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<{
     renderer: THREE.WebGLRenderer;
@@ -145,17 +161,14 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     subTexture: THREE.CanvasTexture;
     /** Resize the flat plane (if any) to the current view and video shape. */
     fitFlat: () => void;
+    /** Shrink the subtitle to a narrow view, and lift it off the controls. */
+    fitSubtitle: () => void;
   } | null>(null);
   const meshesRef = useRef<THREE.Mesh[]>([]);
   const flatRef = useRef<THREE.Mesh | null>(null);
+  const raiseRef = useRef(raiseSubtitle);
   const flat = projection === 'flat';
 
-  const [isPlaying, setIsPlaying] = useState(!video.paused);
-  const [currentTime, setCurrentTime] = useState(video.currentTime);
-  const [duration, setDuration] = useState(video.duration || 0);
-  const [volume, setVolumeState] = useState(video.volume);
-  const [muted, setMutedState] = useState(video.muted);
-  const [rate, setRateState] = useState(video.playbackRate || 1);
   const [xrSupported, setXrSupported] = useState(false);
   const [inXr, setInXr] = useState(false);
 
@@ -189,8 +202,8 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     const subMat = new THREE.MeshBasicMaterial({ map: subTexture, transparent: true, depthTest: false });
     // 20 units out, ~50° wide, a little below eye level: readable without
     // covering the action.
-    const subPlane = new THREE.Mesh(new THREE.PlaneGeometry(18.6, 18.6 * (SUB_H / SUB_W)), subMat);
-    subPlane.position.set(0, -6.5, -20);
+    const subPlane = new THREE.Mesh(new THREE.PlaneGeometry(SUB_PLANE_W, SUB_PLANE_W * (SUB_H / SUB_W)), subMat);
+    subPlane.position.set(0, SUB_Y, -SUB_DISTANCE);
     subPlane.renderOrder = 10;
     subPlane.visible = false;
     camera.add(subPlane);
@@ -217,6 +230,16 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
       plane.scale.set(width, height, 1);
     };
 
+    const fitSubtitle = () => {
+      const h = container.clientHeight;
+      if (!h) return;
+      // A portrait phone sees less across than the plane is wide
+      const { width } = fitFlatPlane(FOV, SUB_DISTANCE, camera.aspect, 1000);
+      const scale = Math.min(1, (width * 0.96) / SUB_PLANE_W);
+      subPlane.scale.set(scale, scale, 1);
+      subPlane.position.set(0, raiseRef.current && h < SHORT_VIEW ? SUB_Y_RAISED : SUB_Y, -SUB_DISTANCE);
+    };
+
     const resize = () => {
       const w = container.clientWidth;
       const h = container.clientHeight;
@@ -225,13 +248,15 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       fitFlat();
+      fitSubtitle();
     };
+    fitSubtitle();
     const ro = new ResizeObserver(resize);
     ro.observe(container);
     // The plane's shape is the video's, known once the metadata is in.
     video.addEventListener('loadedmetadata', fitFlat);
 
-    sceneRef.current = { renderer, scene, camera, controls, texture, subPlane, subCanvas, subTexture, fitFlat };
+    sceneRef.current = { renderer, scene, camera, controls, texture, subPlane, subCanvas, subTexture, fitFlat, fitSubtitle };
 
     let cancelled = false;
     if (navigator.xr?.isSessionSupported) {
@@ -324,55 +349,10 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     }
   }, [subtitle]);
 
-  // Mirror the shared element's state for the overlay controls.
   useEffect(() => {
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onTime = () => setCurrentTime(video.currentTime);
-    const onMeta = () => setDuration(video.duration || 0);
-    const onVolume = () => { setVolumeState(video.volume); setMutedState(video.muted); };
-    const onRate = () => setRateState(video.playbackRate || 1);
-    video.addEventListener('play', onPlay);
-    video.addEventListener('pause', onPause);
-    video.addEventListener('timeupdate', onTime);
-    video.addEventListener('loadedmetadata', onMeta);
-    video.addEventListener('durationchange', onMeta);
-    video.addEventListener('volumechange', onVolume);
-    video.addEventListener('ratechange', onRate);
-    return () => {
-      video.removeEventListener('play', onPlay);
-      video.removeEventListener('pause', onPause);
-      video.removeEventListener('timeupdate', onTime);
-      video.removeEventListener('loadedmetadata', onMeta);
-      video.removeEventListener('durationchange', onMeta);
-      video.removeEventListener('volumechange', onVolume);
-      video.removeEventListener('ratechange', onRate);
-    };
-  }, [video]);
-
-  const togglePlayPause = useCallback(() => {
-    if (video.paused) void video.play().catch(() => {});
-    else video.pause();
-  }, [video]);
-
-  const handleSeek = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    seekTo(video, parseFloat(e.target.value));
-  }, [video]);
-
-  const toggleMute = useCallback(() => {
-    setMuted(video, !video.muted);
-  }, [video]);
-
-  const handleVolume = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    const v = parseFloat(e.target.value);
-    setVolume(video, v);
-    // Dragging the slider up is "I want to hear it", mute or not.
-    if (v > 0 && video.muted) setMuted(video, false);
-  }, [video]);
-
-  const handleRate = useCallback((e: React.ChangeEvent<HTMLSelectElement>) => {
-    setRate(video, parseFloat(e.target.value));
-  }, [video]);
+    raiseRef.current = raiseSubtitle;
+    sceneRef.current?.fitSubtitle();
+  }, [raiseSubtitle]);
 
   const enterXr = useCallback(async () => {
     const s = sceneRef.current;
@@ -395,6 +375,10 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     sceneRef.current?.renderer.xr.getSession()?.end().catch(() => {});
   }, []);
 
+  useEffect(() => {
+    onXr?.(xrSupported ? { active: inXr, toggle: () => { if (inXr) exitXr(); else void enterXr(); } } : null);
+  }, [onXr, xrSupported, inXr, enterXr, exitXr]);
+
   // ---- Gestures on the picture (see utils/playerGestures.ts) ----
   // A transient label where the gesture happened: "+5 s" on the right,
   // "Volume 60%" while swiping, "Zoom 1.5×" in the middle.
@@ -409,7 +393,13 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
   }, []);
   useEffect(() => () => { if (hudTimer.current) clearTimeout(hudTimer.current); }, []);
 
-  const taps = useRef(new TapDetector());
+  // A lone tap is only known to be one once no second follows
+  const loneTap = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onTapRef = useRef(onTap);
+  useEffect(() => { onTapRef.current = onTap; });
+  useEffect(() => () => { if (loneTap.current) clearTimeout(loneTap.current); }, []);
+
+  const taps = useRef(new TapDetector({ maxDelay: DOUBLE_TAP_MS }));
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const swipe = useRef<{ id: number; x: number; y: number; volume: number; mode: 'pending' | 'volume' | 'other'; inZone: boolean } | null>(null);
   const pinch = useRef<{ dist: number; fov: number } | null>(null);
@@ -474,7 +464,6 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     if (sw.mode === 'volume') {
       const v = swipeVolume(sw.volume, y - sw.y, h / 2);
       setVolume(video, v);
-      if (v > 0 && video.muted) setMuted(video, false);
       flash(`Volume ${Math.round(v * 100)}%`, 'right');
     }
   };
@@ -490,16 +479,20 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
       swipe.current = null;
     }
     const tap = e.type === 'pointerup' ? taps.current.end(e.pointerId, x, y, e.timeStamp) : (taps.current.cancel(), null);
+    if (loneTap.current && tap) clearTimeout(loneTap.current);
+    if (tap === 'tap' && e.pointerType !== 'mouse') {
+      loneTap.current = setTimeout(() => onTapRef.current?.(), DOUBLE_TAP_MS);
+    }
     if (tap !== 'double') return;
     const zone = tapZone(x, w);
     if (zone === 'back') {
-      seekTo(video, Math.max(0, video.currentTime - SEEK_STEP));
+      seekTo(video, video.currentTime - SEEK_STEP);
       flash(`−${SEEK_STEP} s`, 'left');
     } else if (zone === 'forward') {
-      seekTo(video, Math.min(video.duration || 0, video.currentTime + SEEK_STEP));
+      seekTo(video, video.currentTime + SEEK_STEP);
       flash(`+${SEEK_STEP} s`, 'right');
     } else {
-      togglePlayPause();
+      togglePlay(video);
     }
   };
 
@@ -517,41 +510,8 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
     return () => el.removeEventListener('wheel', onWheel);
   }, [flat, setFov]);
 
-  // Space, arrows and M - the flat view's native controls do this themselves.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) return;
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        seekTo(video, Math.max(0, video.currentTime - 5));
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        seekTo(video, Math.min(video.duration || 0, video.currentTime + 5));
-      } else if (e.key === ' ' || e.key === 'k') {
-        e.preventDefault();
-        togglePlayPause();
-      } else if (e.key === 'm' || e.key === 'M') {
-        e.preventDefault();
-        toggleMute();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [video, togglePlayPause, toggleMute]);
-
-  const formatTime = (seconds: number) => {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    const s = Math.floor(seconds % 60);
-    return (h ? `${h}:${m.toString().padStart(2, '0')}` : `${m}`) + `:${s.toString().padStart(2, '0')}`;
-  };
-
-  const silent = muted || volume === 0;
-  const VolumeIcon = silent ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
-
   return (
-    <div className="relative w-full h-full bg-black">
+    <div className="relative w-full h-full bg-black overflow-hidden">
       <div
         ref={containerRef}
         className={`w-full h-full touch-none select-none ${flat ? '' : 'cursor-grab active:cursor-grabbing'}`}
@@ -575,82 +535,6 @@ export function VRVideoPlayer({ video, projection, fisheyeFov = FISHEYE_FOV, sub
           </span>
         </div>
       )}
-
-      {/* Overlay controls */}
-      <div className="absolute bottom-0 left-0 right-0 p-3 sm:p-4 bg-gradient-to-t from-black/80 to-transparent">
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            onClick={togglePlayPause}
-            className="p-2 text-white hover:text-cyan-400 transition-colors"
-            title={isPlaying ? 'Pause (space)' : 'Play (space)'}
-          >
-            {isPlaying ? <Pause className="w-5 h-5" fill="currentColor" /> : <Play className="w-5 h-5" fill="currentColor" />}
-          </button>
-          <span className="text-white text-xs sm:text-sm font-mono tabular-nums whitespace-nowrap">
-            {formatTime(currentTime)} / {formatTime(duration)}
-          </span>
-          <input
-            type="range"
-            min={0}
-            max={duration || 0}
-            value={Math.min(currentTime, duration || 0)}
-            onChange={handleSeek}
-            step={0.1}
-            className="flex-1 h-1 accent-cyan-400"
-            aria-label="Seek"
-          />
-          <div className="flex items-center gap-1 group">
-            <button
-              onClick={toggleMute}
-              className="p-2 text-white hover:text-cyan-400 transition-colors"
-              title={silent ? 'Unmute (M)' : 'Mute (M)'}
-              aria-label={silent ? 'Unmute' : 'Mute'}
-            >
-              <VolumeIcon className="w-5 h-5" />
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={handleVolume}
-              className="w-0 group-hover:w-16 group-focus-within:w-16 sm:w-16 h-1 accent-cyan-400 transition-[width]"
-              aria-label="Volume"
-            />
-          </div>
-          <select
-            value={String(rate)}
-            onChange={handleRate}
-            className="bg-transparent text-white text-xs sm:text-sm outline-none cursor-pointer"
-            title="Playback speed"
-            aria-label="Playback speed"
-          >
-            {(PLAYBACK_RATES.includes(rate) ? PLAYBACK_RATES : [...PLAYBACK_RATES, rate].sort((a, b) => a - b)).map(r => (
-              <option key={r} value={String(r)} className="bg-slate-900">{r}×</option>
-            ))}
-          </select>
-          {xrSupported && (
-            <button
-              onClick={inXr ? exitXr : enterXr}
-              className={`p-2 rounded-lg transition-colors ${inXr ? 'text-cyan-400' : 'text-white hover:text-cyan-400'}`}
-              title={inXr ? 'Leave the headset' : 'Watch in the headset'}
-            >
-              <Glasses className="w-5 h-5" />
-            </button>
-          )}
-          {onToggleFullscreen && (
-            <button
-              onClick={onToggleFullscreen}
-              className="p-2 text-white hover:text-cyan-400 transition-colors"
-              title={fullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
-              aria-label={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-            >
-              {fullscreen ? <Minimize className="w-5 h-5" /> : <Maximize className="w-5 h-5" />}
-            </button>
-          )}
-        </div>
-      </div>
     </div>
   );
 }

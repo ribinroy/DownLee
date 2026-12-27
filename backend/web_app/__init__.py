@@ -19,7 +19,7 @@ from flask_cors import CORS
 from flask_socketio import SocketIO
 from backend.config import WEB_PORT, WEB_HOST, CORS_ORIGINS
 from backend.database import get_db
-from backend import metrics
+from backend import download_queue, metrics
 
 from backend.web_app import base as _base
 from backend.web_app.base import (
@@ -49,7 +49,13 @@ from backend.web_app.routes.rename_rules import RenameRulesRoutesMixin
 from backend.web_app.routes.files import FilesRoutesMixin
 from backend.web_app.routes.speedtest import SpeedTestRoutesMixin
 from backend.web_app.routes.vr import VrRoutesMixin
+from backend.web_app.routes.speed_limits import SpeedLimitRoutesMixin
 from backend.web_app.routes.folder_options import FolderOptionsRoutesMixin
+from backend.web_app.routes.duplicates import DuplicatesRoutesMixin
+from backend.web_app.routes.media_servers import MediaServersRoutesMixin
+from backend.web_app.routes.disk_guard import DiskGuardRoutesMixin
+from backend.web_app.routes.status import StatusRoutesMixin
+from backend.web_app.routes.audio import AudioRoutesMixin
 
 
 # Python's mimetypes table predates .webmanifest on most distros; without this
@@ -87,6 +93,12 @@ class WebApp(
     SettingsRoutesMixin, VpsSettingsRoutesMixin, TorrentRoutesMixin,
     VpsBrowseRoutesMixin, MediaRoutesMixin, RenameRulesRoutesMixin,
     FilesRoutesMixin, SpeedTestRoutesMixin, VrRoutesMixin, FolderOptionsRoutesMixin,
+    DuplicatesRoutesMixin,
+    MediaServersRoutesMixin,
+    SpeedLimitRoutesMixin,
+    DiskGuardRoutesMixin,
+    StatusRoutesMixin,
+    AudioRoutesMixin,
 ):
     def __init__(self, download_tasks, ytdlp_downloader=None, event_loop=None, telegram_downloader=None, vps_downloader=None):
         self.download_tasks = download_tasks
@@ -127,12 +139,14 @@ class WebApp(
             print("Client disconnected")
 
     def _annotate_downloads(self, downloads, vps_folders=None):
-        """Stamp each download with computed `hidden` and `dest_folder` from
+        """Stamp each download with its error in plain words (backend/errors.py)
+        and with computed `hidden` and `dest_folder` from
         the per-source mappings and per-VPS-watchfolder specs. Computed at
         query time so spec changes apply to existing downloads too.
 
         `vps_folders` overrides the watched folders consulted - used to ask
         "what would be hidden without this folder" before removing one."""
+        from backend.errors import annotate
         db = get_db()
         maps = {m['downloaded_from']: m for m in db.get_all_download_type_maps()}
         if vps_folders is None:
@@ -158,7 +172,9 @@ class WebApp(
                     folder = best.get('folder') or folder
                     hidden = hidden or bool(best.get('is_secured'))
             d['hidden'] = hidden
-            d['dest_folder'] = folder
+            # Audio goes to the folder it was added with, not to its source's
+            d['dest_folder'] = d['dest_base'] if d.get('audio') else folder
+            annotate(d)
         return downloads
 
     def get_downloads_data(self, search='', filter_type='all', sort_by='created_at', sort_order='desc',
@@ -304,7 +320,13 @@ class WebApp(
             return max(0, (d.get("total_bytes", 0) or 0) - (d.get("downloaded_bytes", 0) or 0))
 
         running = [d for d in all_downloads if d.get("status") == "downloading"]
-        waiting = [d for d in all_downloads if d.get("status") == "waiting"]
+        # One put off to a set time is counted apart: it isn't part of what is
+        # being worked through, so neither the total nor the ETA includes it.
+        now = download_queue._utcnow()
+        waiting, scheduled = [], []
+        for d in all_downloads:
+            if d.get("status") == "waiting":
+                (scheduled if download_queue.is_scheduled(d, now) else waiting).append(d)
         running_bytes = sum(left(d) for d in running)
         waiting_bytes = sum(left(d) for d in waiting)
         remaining_bytes = running_bytes + waiting_bytes
@@ -327,6 +349,10 @@ class WebApp(
             "running_count": len(running),
             "waiting_count": len(waiting),
             "unsized_count": unsized_count,
+            "scheduled_bytes": sum(left(d) for d in scheduled),
+            "scheduled_count": len(scheduled),
+            "scheduled_unsized": sum(1 for d in scheduled if not (d.get("total_bytes") or 0)),
+            "next_start_at": min((d["start_at"] for d in scheduled), default=None),
             "eta_seconds": eta_seconds,
             "downloaded_count": downloaded_count,
             "total_count": total_count,
@@ -339,11 +365,13 @@ class WebApp(
         stats = self.get_stats()
         self.socketio.emit('stats', stats)
 
-    def emit_status(self, message_id, status: str):
-        """Emit status change for a specific download"""
+    def emit_status(self, message_id, status: str, error=None, source=None):
+        """Emit status change for a specific download. `error` (with the
+        download's source) goes along, since a page drops the old one."""
+        from backend.errors import status_payload
         # Ensure message_id is sent as string to avoid JS precision loss
         msg_id_str = str(message_id) if message_id else None
-        self.socketio.emit('download:status', {'message_id': msg_id_str, 'status': status})
+        self.socketio.emit('download:status', status_payload(msg_id_str, status, error, source))
         # Also emit updated stats
         self.emit_stats()
 
@@ -423,6 +451,12 @@ class WebApp(
         self.register_speedtest_routes()
         self.register_vr_routes()
         self.register_folder_options_routes()
+        self.register_audio_routes()
+        self.register_duplicates_routes()
+        self.register_media_servers_routes()
+        self.register_speed_limit_routes()
+        self.register_disk_guard_routes()
+        self.register_status_routes()
 
         # Serve frontend
         @self.app.route('/')

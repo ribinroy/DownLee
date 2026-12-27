@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, Download, Loader2, X } from 'lucide-react';
+import { Search, Download, Loader2, X, Keyboard } from 'lucide-react';
 import { useLayoutContext } from '../components/Layout';
 import { DownloadItem } from '../components/DownloadItem';
+import { ShortcutsHelp } from '../components/ShortcutsHelp';
+import { useListKeys } from '../hooks/useListKeys';
 import type { SortBy, SortOrder, DownloadFilter } from '../api';
 import { useErrorToast } from '../lib/notify';
 
@@ -13,7 +15,7 @@ export function DownloadsPage() {
     sortBy, setSortBy, sortOrder, setSortOrder,
     authors, selectedAuthor, setSelectedAuthor,
     filter, setFilter,
-    loadMore, onRetry, onStop, onPause, onResume, onDelete, downloadsScroll,
+    loadMore, onRetry, onStop, onPause, onResume, onDelete, showSecured, downloadsScroll, downloadsRow,
   } = useLayoutContext();
   useErrorToast(error, "Couldn't load downloads");
 
@@ -59,6 +61,15 @@ export function DownloadsPage() {
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, [loadMore]);
+
+  const listRef = useRef<HTMLDivElement>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const openHelp = useCallback(() => setHelpOpen(true), []);
+  const closeHelp = useCallback(() => setHelpOpen(false), []);
+  const { activeId, tabStopId, register } = useListKeys({
+    downloads, listRef, searchRef, loadMore, onHelp: openHelp, rememberedRef: downloadsRow,
+    view: [debouncedSearch, filter, sortBy, sortOrder, selectedAuthor, showSecured].join('\n'),
+  });
 
   return (
     <>
@@ -117,10 +128,16 @@ export function DownloadsPage() {
               ref={searchRef}
               type="text"
               placeholder="Search..."
+              // The browser's own suggestions would take the Down key
+              autoComplete="off"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="w-full bg-slate-800/50 border border-slate-700 rounded-lg py-2 pl-9 pr-16 sm:pr-20 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500 transition-colors"
+              className="peer w-full bg-slate-800/50 border border-slate-700 rounded-lg py-2 pl-9 pr-16 sm:pr-20 text-sm text-white placeholder-slate-400 focus:outline-none focus:border-cyan-500 transition-colors"
             />
+            {/* How to get here and out of here by keyboard; nothing on a phone or tablet */}
+            {!search && !debouncedSearch && (
+              <span aria-hidden="true" className="hidden sm:pointer-fine:block absolute right-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 pointer-events-none before:content-['/'] peer-focus:before:content-['↓_to_the_list']" />
+            )}
             <div className="absolute right-3 top-1/2 -translate-y-1/2 flex items-center gap-2">
               {debouncedSearch && (
                 <>
@@ -181,6 +198,15 @@ export function DownloadsPage() {
               <option value="desc">Desc</option>
               <option value="asc">Asc</option>
             </select>
+            <button
+              type="button"
+              onClick={openHelp}
+              title="Keyboard shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              className="hidden pointer-fine:block p-2 rounded-lg text-slate-500 hover:text-white hover:bg-slate-700/50 transition-colors"
+            >
+              <Keyboard className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
@@ -211,26 +237,33 @@ export function DownloadsPage() {
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            {downloads.map((download) => (
-              <DownloadItem
-                key={download.id}
-                download={download}
-                onRetry={onRetry}
-                onStop={onStop}
-                onPause={onPause}
-                onResume={onResume}
-                onDelete={onDelete}
-              />
-            ))}
+          <>
+            <div ref={listRef} role="list" aria-label="Downloads" className="space-y-3">
+              {downloads.map((download) => (
+                <DownloadItem
+                  key={download.id}
+                  download={download}
+                  onRetry={onRetry}
+                  onStop={onStop}
+                  onPause={onPause}
+                  onResume={onResume}
+                  onDelete={onDelete}
+                  showSecured={showSecured}
+                  active={download.id === activeId}
+                  tabStop={download.id === tabStopId}
+                  register={register}
+                />
+              ))}
+            </div>
             {loadingMore && (
-              <div className="flex justify-center py-4">
+              <div className="flex justify-center pt-7 pb-4">
                 <Loader2 className="w-6 h-6 text-cyan-500 animate-spin" />
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
+      {helpOpen && <ShortcutsHelp onClose={closeHelp} />}
     </>
   );
 }

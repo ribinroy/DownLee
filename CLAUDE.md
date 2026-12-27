@@ -20,6 +20,7 @@ Main Thread
   |- Event loop thread (daemon) ..... asyncio loop for yt-dlp subprocesses
   |- VPS threads (daemon) ........... one thread per SFTP transfer + hourly autoSync loop
   |- Job scheduler (daemon) ......... fires due maintenance jobs (backend/jobs.py)
+  |- yt-dlp update (daemon) ......... only while one runs (backend/ytdlp_update.py)
   |- Download queue (daemon) ........ starts waiting downloads as slots free (backend/download_queue.py)
   |- Network watchdog (daemon) ...... resumes downloads the uplink interrupted
   |- Torrent watcher (daemon) ....... stops completed torrents from seeding
@@ -76,13 +77,15 @@ Main Thread
 |  |  |- helpers.py                 # Misc helpers (candidate_file_paths)
 |  |  '- routes/                    # Per-domain Flask route mixins (auth, downloads, url,
 |  |                                #   analytics, settings, vps_settings, torrent, vps_browse, media,
-|  |                                #   rename_rules, files, speedtest, vr, folder_options)
+|  |                                #   rename_rules, files, speedtest, vr, folder_options, duplicates, media_servers, speed_limits, disk_guard, status)
 |  |- telegram_handler/__init__.py  # Telethon download handler (~436 lines)
 |  |- ytdlp_handler/__init__.py     # yt-dlp subprocess handler (~604 lines)
 |  |- vps_handler/__init__.py       # SFTP download handler + hourly autoSync
 |  |- utils/__init__.py             # Helpers (resolve_spec, encryption, MIME types)
 |  |- files.py                      # Filesystem service for the file explorer (mounts, listing, ops, thumbs)
 |  |- movie_folders.py              # Per-destination-folder movie folders (ABC.mp4 -> ABC/ABC.mp4) + theme.mp3 via yt-dlp
+|  |- media_servers.py              # Jellyfin/Plex: rescan a finished download's path (debounced worker, retries, path mappings)
+|  |- download_rename.py            # Renaming a finished download on disk + its records (list action and explorer rename)
 |  |- remote_files.py               # The VPS as a second explorer drive, over SFTP (`vps:` paths)
 |  |- file_transfers.py             # Background copy/move jobs for the explorer (progress, cancel)
 |  |- jobs.py                       # Maintenance job bodies + schedule store + JobScheduler thread
@@ -91,11 +94,23 @@ Main Thread
 |  |- torrent_watch.py              # Polls the torrent clients; stops finished torrents from seeding
 |  |- resume.py                     # Single resume path shared by /api/retry and the watchdog
 |  |- download_queue.py             # Concurrency limits + the waiting line (QueueRunner thread)
+|  |- bandwidth.py                  # Download speed limit: schedule + the token bucket every local download pays into
+|  |- ytdlp_governor.py             # Holds a yt-dlp subprocess to that shared limit
+|  |- ytdlp_update.py               # yt-dlp updates: look, wait, swap, check, roll back; journal for a cut-off one
+|  |- ytdlp_gate.py                 # Keeps running yt-dlp processes and an update apart
+|  |- ytdlp_plugins/                # The plugin it loads inside yt-dlp (yt_dlp_plugins/postprocessor/)
+|  |- errors.py                     # Raw yt-dlp/Telegram/VPS errors -> plain words + the button that fixes them
+|  |- disk_guard.py                 # Low-disk protection: free-space survey + ledger the queue decides with
+|  |- heartbeat.py                 # What the worker loops report (turns, last error) + cleaning of error texts
+|  |- status.py                    # The Status page: every item's state, checks run on demand and kept briefly
 |  |- file_meta.py                  # Video metadata extraction (ffprobe)
+|  |- duplicates.py                 # Duplicate finder: staged scan (size, edges, full hash) + checked delete
 |  |- speedtest.py                  # Server -> internet speed test (LibreSpeed servers, own thread)
 |  |- vr.py                         # HereSphere/DeoVR library feed: key, projection guess, the two JSON shapes
 |  |- subtitles.py                  # Subtitle tracks (sidecar + embedded) served as WebVTT
+|  |- seek_previews.py              # The player's seek-bar pictures: made while a video is open, one ffmpeg at a time
 |  |- media_info.py                 # Full ffprobe details of one file, for the player's info (i) panel
+|  |- audio.py                      # Audio-only downloads: settings, yt-dlp arguments, work folder, moving the result in place
 |  |- browser_downloader.py         # Playwright fallback for yt-dlp
 |  '- metrics/__init__.py           # Prometheus counters
 |
@@ -121,6 +136,7 @@ Main Thread
 |     '- components/
 |        |- Layout.tsx              # Header, shared downloads state, secured toggle
 |        |- DownloadItem.tsx        # Download list item (progress, thumbnails, actions)
+|        |- ErrorNotice.tsx         # Why it failed: plain words, the fix, the original under Details
 |        |- AddUrlModal.tsx         # URL download dialog (formats + magnet handoff)
 |        |- GlobalAdd.tsx           # Mounted by Layout: floating + / queue / VPS buttons, Ctrl+V a link, drop a .torrent - on every page
 |        |- SourcesSettings.tsx     # Per-source specs (folder/quality/hidden)
@@ -131,16 +147,30 @@ Main Thread
 |        |                          #   ProgressDock (copy/move/delete rings, bottom right)
 |        |- LoginPage.tsx           # JWT auth login
 |        |- StatsHeader.tsx         # Stats bar
+|        |- ToDownloadPill.tsx      # Header "to download" figure + the per-disk space forecast
 |        |- VrSettings.tsx          # Settings → VR headset: feed key + the two URLs
+|        |- MediaServersSettings.tsx # Settings → Media servers: Jellyfin / Plex cards (address, key, path mapping, test, refresh now)
+|        |- YtdlpUpdateCard.tsx     # Settings → Jobs: installed yt-dlp, update now, what it is doing, a rolled-back version
+|        |- StatusSettings.tsx      # Settings → Status: is everything working, problems first
+|        |- AudioSettings.tsx       # Settings → Audio: music folder, default format and quality
+|        |- AudioPicker.tsx         # MP3/M4A + quality, shared by Settings → Audio and the add dialog
+|        |- LowDiskSettings.tsx     # Settings → Storage: minimum free space per disk, live state of each
 |        |- FolderSettings.tsx      # Settings → Movies & themes: movie folders / theme song / existing files per folder, Add a folder
+|        |- DuplicateFinder.tsx     # Settings → Storage: scan for identical files, pick copies, delete
+|        |- SpeedLimitSettings.tsx  # Settings → Speed limits: limit in force, overall limit, schedule rules
 |        |- FolderActivity.tsx      # Settings → Folders → Activity: worker now + theme history table (theme_downloads)
+|        |- StartAtModal.tsx        # Set / change / clear a waiting download's start time (StartAtPicker: the choices, shared with the add dialog)
 |        |- ThemePickerModal.tsx    # Pick a movie's theme: YouTube results, a pasted link, or the next result
+|        |- RenameDownloadModal.tsx  # Rename a finished download (stem only; what goes along; why not)
 |        |- ThemeBadge.tsx          # Downloads list ♪ - the movie's theme, opens the picker
 |        |- ThemePlayButton.tsx     # ▶ a saved theme.mp3 (one page-wide Audio)
-|        |- VideoPlayerModal.tsx    # Modal chrome around VideoPlayer
-|        |- VideoPlayer.tsx         # The player: one <video>, flat/VR switch, subtitle + view pickers, (i) button
+|        |- VideoPlayerModal.tsx    # VideoPlayer over the whole page (dialog, focus, Escape)
+|        |- VideoPlayer.tsx         # The player: one <video>, projection, subtitles, keys, when the controls show
+|        |- player/                 # What is drawn over the picture: PlayerControls (all buttons),
+|        |                          #   SeekBar (drag, preview bubble), PlayerMenu (sheet / popover)
 |        |- VideoInfoPanel.tsx      # The (i) panel: every stream, the container, chapters - over the player
-|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, WebXR, subtitle plane
+|        |- VRVideoPlayer.tsx       # Three.js 180/360/fisheye mono/SBS/TB renderer, gestures, WebXR, subtitle plane
+|        |- ShortcutsHelp.tsx       # `?` on the downloads list: its keyboard shortcuts
 |        |- Toast.tsx               # Toast notifications
 |        |- Tooltip.tsx             # Tooltip component
 |        '- ConfirmDialog.tsx       # Confirmation dialog
@@ -163,6 +193,8 @@ Main Thread
 - `file_status` (JSON object `{path: 'paused'|'skipped'}` - per-file decisions in a VPS folder pull, paths relative to the pull's top folder; a file with no entry is fetched normally, and every run - resume, retry, queue start - honours it. Replaced the older `paused_files` list column; `_run_migrations()` copies those lists across as `{path: 'paused'}`, and the old column is left unused)
 - `vr_projection` (a manual VR projection pick from the web player - 'flat', '180-sbs', '360-mono', ... - shared with the headset feed; NULL = guess from the filename)
 - `subfolder` (the folder of its own a movie was written into - `ABC` for `<dest>/ABC/ABC.mp4` - when its destination has movie folders on; decided when the record is created so a resume lands in the same place; NULL = straight in the destination. `candidate_file_paths()` / `find_file()` look there first, flat as a fallback. See *Movie folders*)
+- `start_at` ("download later": UTC, not before then; see *Download later*), `format_height` (height of the picked yt-dlp format, for when `format_id` is gone by the time it starts)
+- `audio` (only the sound was asked for: `mp3:best`, `m4a:192`, ... - `{format, quality}` in `to_dict()`; NULL = a normal download. Its folder is in `dest_base`. See *Audio-only downloads*)
 - `queue_position` (rank in the download queue while `waiting` *or* `downloading` - running ones keep a rank so a reorder can put a waiting one ahead of them; cleared when it leaves both), `format_id` (the yt-dlp format picked, so a queued or resumed download fetches that quality)
 - `created_at`, `updated_at`
 
@@ -232,21 +264,23 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 
 ### Downloads
 - `GET /api/downloads` - List (search, filter, sort, paginate, `include_hidden`); each item is annotated with computed `hidden` + `dest_folder`. `filter=on_disk` keeps finished downloads whose file/folder is still on disk - checked live (`local_copy_exists`), correcting `file_deleted` on rows that disagree; the downloads page's "On disk" select, and the realtime `download:new` patch skips that list
-- `GET /api/stats` - Aggregate statistics. Queue figures: `running_bytes` (left on running), `waiting_bytes`, `remaining_bytes` (both), `running_count`/`waiting_count`, `unsized_count` (running/waiting rows with no `total_bytes` yet - not in the totals) and `eta_seconds` = `remaining_bytes` over the running speed, so the ETA includes the waiting line. The header's yellow pill shows `remaining_bytes` ("+" when `unsized_count`), tooltip split by `utils/queueStats.ts`. A VPS pull admitted as `waiting` with no size (a folder) is measured in the background with `du -sb` (`VpsDownloader._measure_waiting()`), written only while it is still waiting and unsized, so the transfer's own plan is never overwritten
+- `GET /api/stats` - Aggregate statistics. Queue figures: `running_bytes` (left on running), `waiting_bytes`, `remaining_bytes` (both), `running_count`/`waiting_count`, `unsized_count` (running/waiting rows with no `total_bytes` yet - not in the totals) and `eta_seconds` = `remaining_bytes` over the running speed, so the ETA includes the waiting line. Scheduled downloads are in none of these: `scheduled_bytes`/`scheduled_count`/`scheduled_unsized`/`next_start_at`. The header's yellow pill shows `remaining_bytes` ("+" when `unsized_count`), its panel split by `utils/queueStats.ts` (`components/ToDownloadPill.tsx`: hover or tap also shows every disk's free space now and once the whole queue is done - `diskForecast()` over the disk guard's `queue_bytes`, read only while open; secured downloads count, secured-only disks aren't listed). A VPS pull admitted as `waiting` with no size (a folder) is measured in the background with `du -sb` (`VpsDownloader._measure_waiting()`), written only while it is still waiting and unsized, so the transfer's own plan is never overwritten
 - `GET /api/authors` - Distinct author list
 - `GET /api/analytics` - Time-series & breakdown analytics
 - `GET /api/downloads/<id>/files` - The files inside a VPS pull and how far each is locally: `{source: live|vps|local, is_dir, error, files: [{path, size, local_size, state: done|downloading|partial|pending|on_disk}]}` (`VpsDownloader.file_listing()`). A running transfer answers from its own plan (`self.plans`, which knows the file being written); otherwise the plan is rebuilt over the pooled SFTP session; with the VPS unreachable only the local side is listed (`on_disk`). `_plan()` is shared with the transfer itself, so the view and the pull can't disagree about where a file lands. **Rename rules apply differently per pull** - a single-file pull renames the file, a folder pull only its top folder - so a file pulled on its own first sits under its renamed name (`ep 01.mkv`) while the folder pull looks for `ep.01.mkv`. `existing_variant()` (`web_app/helpers.py`) resolves that: for a folder pull's files (and the torrent details' on-disk check) a missing path falls back to the renamed name if that exists, so the copy already there counts as done - or is resumed - instead of being fetched again beside it. UI: a "N files" link on a VPS row with `file_count > 1` opens `TransferFilesModal` (unfinished files first, filter box past 8, polled every 3s while downloading); `download:files` `{message_id, file_count}` tells the list as soon as a pull has counted its files
 - `POST /api/downloads/<id>/files/status` - `{paths, status: 'paused'|'skipped'|null}` -> `{file_status, status, restarted: started|waiting|null}`; `status` is required (null clears). Saved on the record and applied live (`VpsDownloader.set_files_status()` edits the dict the running transfer reads): marking the file being written raises `_FileSkipped` from the progress callback, so its bytes are kept and the transfer moves to the next file. The transfer runs in **passes**, so a file cleared after its turn went by is fetched by the next pass. **Paused vs skipped**: a paused file holds the pull back - when every file still missing is paused, the pull itself is `paused`; a skipped file is left out - it doesn't count toward `total_bytes`/progress, and a pull whose only missing files are skipped finishes `done`. Missing files that nobody marked make it `stopped`, since that wasn't the user's call. For a pull that isn't running, the route settles its status from what is left (`remaining()`, which needs the VPS side; out of reach, the status is left alone): skipping the last missing file marks it `done`, pausing it marks it `paused`. `paused` is never auto-resumed (watchdog), like a paused Telegram download. Clearing a file of a stopped/failed/paused/done pull restarts it through `_restart_vps_pull()` (`admit_existing()` + `resume_download()`, the retry button's path). The row's Resume on a paused VPS pull (`/api/resume`) and the queue's `resume_all()` clear the **paused** entries first - resuming the pull means resuming its files, or it would start and pause again at once - while skipped files stay skipped. UI: the modal's Action column - ⏸/▶ and ⏭ skip per unfinished file, ↺ to include a skipped one again, and 👁 on a finished file (`local_path` in the listing): a video plays in `VideoPlayerModal` via the explorer's stream route, anything else opens in the file explorer with the file selected. Pause/skip buttons are hidden when only the local side could be listed; view still works
-- `POST /api/retry` - Restart a failed/stopped download from the bytes on disk (via `backend/resume.py`; 400/404/500 carry the reason)
+- `GET /api/downloads/<id>/rename` - what a rename would touch: `{name, ext, is_dir, path, folder, sidecars}`, or the reason it can't be done (404/409/403). `POST` `{name}` - rename it on disk and in the list -> `{renamed, download, path, folder, sidecars, note}` (see *Renaming a download*)
+- `POST /api/retry` - Restart a failed/stopped download from the bytes on disk (via `backend/resume.py`; 400/404/500 carry the reason, plus `error_info` when it is known)
 - `POST /api/stop` - Stop active download
 - `POST /api/pause` / `POST /api/resume` - Telegram only
 - `POST /api/delete` - Soft delete
 
 ### Download Queue
-- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, resumable}` (rows carry `hidden`; `resumable` = stopped + paused)
+- `GET /api/queue` - `{limits, max_limit, active: {total, telegram, ytdlp, vps}, running, waiting, scheduled, resumable}` (`scheduled` = put off to a `start_at` still ahead, next first, not in `waiting`; rows carry `hidden`, waiting ones also `hold` - `{kind: low|size, disk, message, ...}` or null, see *Low-disk protection*; `resumable` = stopped + paused)
 - `PUT /api/queue/limits` - any of `{global, telegram, ytdlp, vps}`; a per-source `null` removes that cap
 - `POST /api/queue/reorder` - `{message_ids}` over running + waiting, first to run first -> `{requeued, errors, ...queue}`
-- `POST /api/queue/start-now` - `{message_id}`, past the limits
+- `POST /api/queue/start-now` - `{message_id}`, past the limits but not past the disk guard (400 with the reason)
+- `PUT /api/queue/start-at` - `{message_id, start_at: ISO with offset | null}` for a waiting download -> the queue (400 with the reason: passed, over a year ahead, no offset, not waiting)
 - `POST /api/queue/stop-all` - stop every running and waiting download -> `{stopped, errors, ...queue}`
 - `POST /api/queue/resume-all` - queue every stopped/paused one again (not failed) -> `{queued, ...queue}`
 
@@ -256,9 +290,10 @@ Access/refresh token pair. Access tokens are short (`ACCESS_TOKEN_MINUTES`, defa
 - `POST /api/settings/rename-rules/apply` - `{dry_run}`; defaults to a dry run returning the full before/after plan
 
 ### URL Downloads (yt-dlp)
-- `POST /api/url/check` - Check URL & get available formats
-- `POST /api/url/download` - Start download with format selection
-- `POST /api/jobs/ytdlp-version` / `POST /api/jobs/ytdlp-upgrade`
+- `POST /api/url/check` - Check URL & get available formats; unsupported -> `{supported: false, error, error_info?}` (see *Error explanations*)
+- `POST /api/url/download` - Start download with format selection; optional `start_at` (ISO with offset) schedules it instead; optional `audio` `{format?, quality?, folder?}` saves only the sound (what is left out comes from Settings → Audio; 400 with the reason for a bad folder). `/api/url/check` answers `audio: {aac, only, size: {mp3, m4a}, folder}`, or null for a link without sound
+- `GET /api/jobs/ytdlp-version` - `{version}`
+- `POST /api/jobs/ytdlp-upgrade` `{retry_skipped?}` - start an update and answer at once: `{started, ...}` plus what `GET /api/jobs/ytdlp-update` gives: `{running, phase: checking|preparing|waiting|installing|verifying|rolling_back|null, target, waiting_for, last: {status, message, from, to, at}|null, last_update, skipped: {version, reason, at}|null}` (see *yt-dlp updates*)
 
 ### Per-Source Specs (Mappings)
 - CRUD at `/api/mappings` and `/api/mappings/<id>` (folder, quality, is_secured per source)
@@ -413,7 +448,14 @@ daemon thread alongside the Flask/asyncio/VPS threads.
   adding an entry there and rendering `<JobSchedule jobId=...>` next to its button.
 - **Schedules are one JSON blob** in the settings table (`job_schedules`), keyed
   by job id: `{enabled, time 'HH:MM', days [0-6], last_run, last_status,
-  last_summary, armed_at, options}`.
+  last_summary, armed_at, retry_at, chosen, options}`. Saving one job writes all
+  of them, so `chosen` marks an entry somebody actually set: an unchosen one
+  still shaped like the old "off, 03:00, every day" gets its job's `default`.
+- **A job that can take hours has `start` and `running`** next to `run`: the
+  scheduler only starts it on its own thread and goes on to the others. A result
+  can carry `retry_after` (seconds) -> `retry_at`, a run on any day outside the
+  weekly slots, as long as the schedule is on; `failed(result)` makes an outcome
+  that didn't raise count as `error`.
 - **Job options** are a job's own switches, declared with their defaults in
   `JOBS[id]['options']` and saved in its schedule entry (`PUT
   /api/jobs/schedules/<id>` `{options: {...}}`; an unknown key is a 400, an
@@ -439,11 +481,55 @@ daemon thread alongside the Flask/asyncio/VPS threads.
   a `<input type="time">`, seven day chips, and next/last run. Every control saves
   on change; the server echoes back the recomputed next run.
 
+### yt-dlp updates
+
+Job `ytdlp_upgrade`, **on by default, Sundays 05:00**. `backend/ytdlp_update.py`;
+the button (`start()`) and the scheduler run the same `run_job('ytdlp_upgrade')`
+on a thread. Outcomes are in the `ytdlp_update` setting: `last`, `last_update`
+(the last new version), `skipped`.
+
+- **`backend/ytdlp_gate.py`: everything that starts yt-dlp goes through `gate`**
+  (`with gate.use():` on a thread, `await gate.enter()` / `gate.leave()` on the
+  loop) - a new call must too, or an update can swap the files under it. An
+  update closes it only when nobody is inside, and waiting for that holds nobody
+  back. It stays closed for the swap and the checks (~10 s); meanwhile downloads
+  and themes wait, a link check or search gives up after 60 s with a reason.
+- **Order**: look (pip dry run) -> download the wheels, try the *old* version,
+  back up -> wait for the gate, up to 2 h -> journal, install offline -> check ->
+  keep or go back. No free moment (`postponed`) and no internet (`offline`) are
+  not errors; both try again after 3 h.
+- **The version comes from the index, never from `pip install --upgrade`**:
+  offline that exits 0 with "nothing to do", i.e. "up to date".
+- **yt-dlp-ejs goes along** when it is installed: each yt-dlp accepts one version
+  of it (YouTube needs it) and pip doesn't move it, since it is an extra. One that
+  fell behind is brought along even without a new yt-dlp.
+- **`check()`** needs no internet: a web server on 127.0.0.1 with a WAV on it, and
+  yt-dlp run on it as a download (through the real `YtdlpGovernor`, so the plugin
+  has to load *and* be paid through), an audio-only one, a link check, a theme and a
+  search. The
+  options come from `YtdlpDownloader.download_args()` / `check_args()` and
+  `movie_folders.theme_args()` / `search_args()`, `audio.ytdlp_args()` - **put new options there**, so
+  they are tried too. A failed check runs once more, and one the old version
+  failed as well doesn't count. What it can't see: whether a site works.
+- **Going back copies files, not pip**: everything the changed packages own (from
+  their RECORD) is in `<venv>/.ytdlp-update/backup`. A version that failed its
+  checks is `skipped` until a newer one is out or "Try again"; one that failed
+  only to *install* is tried again. A yt-dlp that doesn't start at all is
+  installed anew, skipped or not.
+- **Cut off halfway**: `journal.json` is written (fsync) before the first change
+  and removed once the result is on disk. `recover()` in `main()`, before anything
+  uses yt-dlp, restores when it finds one. The `lock` file is held through pip
+  (inherited), so a pip that outlived DownLee is waited for.
+- **Tests**: the autouse `ytdlp_env` fixture (conftest) points it at an empty
+  folder, refuses pip and only records `start()` - the job is on by default, so
+  any scheduler tick in a test could otherwise update the real venv.
+
 ## File Explorer (local disks)
 Live filesystem access - every call reads the disk, nothing is indexed or cached.
 - `GET /api/files/roots` - Sidebar places, grouped `drive` / `folder` / `configured`: every real mount from `/proc/mounts` with live capacity, then Home + `DOWNLOAD_DIR`, then DownLee's own destination folders (source mappings, VPS watch-folder destinations, torrent `local_dir`); `?include_hidden=true` includes secured ones
 - `POST /api/files/list` - `{path?, show_hidden?}` -> entries + `writable`, `usage`, `mount`, `trash`
-- `POST /api/files/mkdir` / `rename` / `delete` (`{paths, permanent?}`) / `transfer` (`{paths, dest, move}`) / `upload` (multipart)
+- `POST /api/files/rename` - `{path, name}` -> `{entry, downloads, warnings}`: the downloads at or below the path follow (see *Renaming a download*)
+- `POST /api/files/mkdir` / `delete` (`{paths, permanent?}`) / `transfer` (`{paths, dest, move}`) / `upload` (multipart)
 - `GET /api/files/transfers` - local copy/move jobs (running + finished in the last 10 min); `GET /api/files/transfers/<id>/files` (`{files: [{path, rel, size, state, rename, error?, done?}], counts, truncated}`); `POST /api/files/transfers/<id>/files/pause` (`{paths, paused: bool}` -> fresh listing + `changed`; 409 once finished); `POST /api/files/transfers/<id>/cancel`; `POST /api/files/transfers/ack` (`{ids}`); `DELETE /api/files/transfers/<id>` (finished only, else 409)
 - `POST /api/files/search` (recursive, capped by results **and** a wall-clock deadline), `POST /api/files/size` (on-demand `du`), `POST /api/files/text` (preview head)
 - `POST /api/files/thumb/warm` - `{paths}`; queue a page of previews on the generation pool and return at once
@@ -455,17 +541,33 @@ Live filesystem access - every call reads the disk, nothing is indexed or cached
 - `GET /api/video/stream/<id>` - Range-request video streaming
 - `GET /api/video/subtitles/<id>` - Subtitle tracks of a finished download (see **Video player** below); `GET /api/video/subtitle/<id>?track=` serves one as WebVTT (`@media_token_required` - it is a `<track src>`). The explorer twins are `POST /api/files/subtitles` `{path}` and `GET /api/files/subtitle?path=&track=`
 - `GET /api/video/info/<id>` - Full technical details of a finished download's file for the player's info panel (`backend/media_info.py`, ffprobe run live): `{file: {name, path, size, modified}, container: {format, format_long, duration, bitrate, tags}, streams: [{index, type, codec, profile, language, title, default, forced, bitrate, + video: width/height/aspect/fps/pix_fmt/bit_depth/color_*/hdr/attached_pic, + audio: channels/channel_layout/sample_rate}], chapters: [{start, end, title}]}`. `hdr` is 'HDR10 (PQ)' / 'HLG' / 'Dolby Vision'; MKV's per-stream bitrate comes from its `BPS` tag. 404 missing, 422 not media, 504 probe timeout. The explorer twin is `POST /api/files/info` `{path}` (local only; a `vps:` path is a 400)
+- `POST /api/video/seek-previews/<id>` `{at?}` -> `{state: working|waiting|done|none, version, duration, interval, frames: [{n, at}]}` and `GET /api/video/seek-preview/<id>?n=` (`@media_token_required`, a JPEG; 404 until made) - the seek bar's pictures; see *Seek previews*. Explorer twins: `POST /api/files/seek-previews` `{path, at?}` (local only, a `vps:` path is a 400) and `GET /api/files/seek-preview?path=&n=`
 - `GET /api/video/thumbs/<id>` - Thumbnail list
 - `GET /api/video/thumb/<id>/<filename>` - Single thumbnail
 
 ### Settings
 - `GET/POST /api/settings/cookies` - yt-dlp cookies
-- `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, and prune the file explorer's thumbnail cache
+- `GET/PUT /api/settings/audio` - `{folder, is_default, default_folder, problem, format, quality, formats, qualities}`; PUT any of `{folder (null = default), format, quality}`
+- `GET/PUT /api/settings/disk-guard` - low-disk protection: `{enabled, min_free, disks: {mount: bytes|null}}` in, `{enabled, min_free, default_min_free, disks: [{path, readable, total, free, sources, override, min_free, resume_at, low, running, to_come, holding, queue_bytes, queue_unsized}]}` out (`?include_hidden=1` adds secured destinations)
+- `POST /api/jobs/sync-thumbnails` - Regenerate download thumbnails, clean orphans, prune the file explorer's thumbnail cache, and delete every seek preview (`seek_previews_deleted`/`seek_previews_freed`)
 - `POST /api/jobs/theme-sync` - Movie folders: drop theme.mp3 of deleted movies (and empty folders), queue missing themes (job `theme_sync`, daily by default; see *Movie folders & theme songs*)
 - `POST /api/jobs/check-files` - Look on disk for every finished download's file/folder (`local_copy_exists`) and set `file_deleted` to match, both ways -> `{checked, present, missing, marked_missing, restored}` (job `check_files`, schedulable)
 - `GET/PUT /api/settings/hidden-tabs` - `{hidden: [tab ids]}`: settings tabs kept out of the sidebar until the secured view is unlocked (triple-click the header's Live pill, or Ctrl+X - the same `showSecured` that reveals secured sources). One `hidden_settings_tabs` setting, so every device hides the same tabs; ids are the frontend's (`TAB_IDS`), the server only checks their shape, so a new tab needs no backend change. UI: Settings → **Visibility** (`components/SettingsVisibility.tsx`), itself only shown while unlocked - a switch per tab, saved optimistically. Rule in `utils/settingsTabs.ts`. While locked, the page shows no tabs until the list has loaded (no flash of hidden ones), never draws a hidden tab's panel, and sends a hidden tab's URL to the first tab still shown. Concealment only, like secured sources: every route behind a hidden tab still needs the login.
 - `GET /api/jobs/schedules` - Every job with its schedule, last outcome and next fire time (plus the server's `tz`)
 - `PUT /api/jobs/schedules/<job_id>` - `{enabled?, time? 'HH:MM', days?: [0-6], options?: {...}}` (Monday = 0)
+- `GET /api/settings/media-servers` - `{servers: [{kind: jellyfin|plex, configured, url, has_token, enabled, full_scan_fallback, path_mappings: [{from, to}], last: {at, status: ok|skipped|retrying|error, message, scope: paths|full|null}|null, pending}]}`; the key itself is never returned (see *Media server refresh*)
+- `PUT /api/settings/media-servers/<kind>` (any of `{url, token, enabled, full_scan_fallback, path_mappings}`; what isn't sent is kept) / `DELETE` - the server's new state
+- `POST /api/settings/media-servers/<kind>/test` `{url?, token?}` -> `{success, name, version, libraries: [{name, paths}]}` or `{success: false, error}`; `POST .../<kind>/refresh` - full scan now, the outcome in `last`
+
+### Status (Settings → Status)
+- `GET /api/status` (`?include_hidden=1`) - `{now, items: [{id, group: connections|system|workers, label, state: ok|problem|not_set_up|off|unknown, message, detail, last_error: {at, message}|null, checked_at, tab, checking}]}`; times are unix seconds. `POST /api/status/check` checks again now, same answer. 503 `database_down` when the login itself can't be checked (see *Status page*)
+
+### Duplicate finder (Settings → Storage)
+See *Duplicate finder* below. All take the secured view as `include_hidden`.
+- `GET /api/duplicates` - `{scan: <progress>|null, defaults: [{path, sources}], default_min_size, readonly}`
+- `POST /api/duplicates/scan` - `{folders, min_size?}` (409 while one runs) · `POST /api/duplicates/cancel`
+- `GET /api/duplicates/results?search=&offset=&limit=` - `{scan_id, groups: [{id, size, reclaimable, copies}], total, files, reclaimable}`
+- `POST /api/duplicates/delete` - `{scan_id, paths, permanent?}` -> `{results, errors, bytes, freed}`; trash by default
 
 ### Network speed tests (Settings → Network)
 Two links, measured separately, both recorded in the **`speed_tests`** table
@@ -520,10 +622,12 @@ so every device sees one shared history.
 - `download:progress` - Progress update (throttled to 1/sec)
   - `{message_id, progress, downloaded_bytes, total_bytes, speed, pending_time}`
 - `download:status` - Status change (downloading -> done/failed/stopped)
-  - `{message_id, status, error?}`
+  - `{message_id, status, error?, error_info?}`
 - `download:deleted` - Soft delete notification
+- `download:renamed` - A download's file was renamed (list, explorer, or the rename rules' apply): `{id, message_id, file, subfolder?, file_deleted?, theme?}`, matched by `id`; `{bulk: true, count}` when a renamed folder moved more than 50 - refetch
 - `download:theme` - A movie's theme song started/finished/failed `{message_id, theme}` (a `theme_downloads` row)
 - `stats` - Updated aggregate stats
+- `disk:hold` - A disk went into or out of hold `{disk, held, low, count, free, min_free}`; one per disk
 - `queue:changed` - Limits, order or the waiting line changed (no payload; the page refetches `/api/queue`)
 
 ## Configuration
@@ -550,6 +654,43 @@ All config via `.env` file at project root (loaded by python-dotenv):
 | `THUMB_WORKERS` | cores - 1 (max 4) | Explorer thumbnail generation pool width |
 | `TORRENT_WATCH` | `1` | Run the torrent watcher thread (stop seeding on completion) |
 | `TORRENT_WATCH_INTERVAL` | `30` | Seconds between torrent-client polls |
+
+## Error explanations
+
+`backend/errors.py` turns the errors yt-dlp, Telethon and paramiko raise into
+`error_info`: `{code, title, hint, action: {kind, label, tab?} | null}`. One
+ordered table (`RULES`), **first match wins**, so a specific cause goes above the
+generic one its message also contains. A message no rule matches has no
+`error_info` and is shown exactly as it is: a wrong cause is worse than a cryptic
+line. Messages that name two causes themselves ("deleted or geo-restricted") are
+left alone too (`_UNDECIDED`).
+
+- **Computed when read, never stored.** `annotate()` stamps rows
+  (`_annotate_downloads`), `status_payload()` builds every `download:status`
+  event, `with_info()` wraps API answers, `in_words()` is one line for a Telegram
+  message. `downloads.error` keeps the raw text, so a new rule also explains old
+  failures. All of them send the text through `clean()`, which cuts credentials.
+- **A `failed` event must carry its error**: the page replaces the row's error
+  with whatever the event says, nothing included.
+- **Matching** runs on `_subject()`: links, quoted absolute paths, yt-dlp's
+  `[site] id:` prefix and "Attempt n/m failed:" are cut out first, as they are
+  somebody else's words. Rules can be limited to one handler (`sources`).
+- **yt-dlp's own reason is kept**: `failure_reason()` collects its `ERROR:` lines
+  (and the "cookies are no longer valid" warning); when the browser fallback fails
+  too, its error is appended after `FALLBACK_MARK` and never explained.
+- A refused restart says why through `resume.restart_failure()` (Telegram's
+  `restart_errors`), and the row gets its previous error back.
+- **Actions** are resolved by `hooks/useErrorAction.ts`: `settings` (a tab),
+  `upgrade_ytdlp` (as hidden as the Jobs tab; it starts the update and follows it), `retry`, `quality` (opens the add
+  dialog through `lib/addUrl.ts`). One that leads nowhere - no such handler here,
+  or a settings tab hidden while locked - is no button. So **a hint never names a
+  settings tab**; only the button does.
+- UI: `components/ErrorNotice.tsx` on the row (failed: red, with the fix; another
+  status: a grey note about an earlier attempt; done: nothing) and in the add
+  dialog; toasts carry the title and the button (`ToastData.action`).
+- **Adding a rule**: take the message from the library's source or real output, and
+  add it whole to `tests/test_errors.py`, with a lookalike that must not match.
+- Not covered: theme-song, file-explorer and VPS-page errors.
 
 ## Network Watchdog & Resume
 
@@ -660,6 +801,184 @@ owns all of it.
   shown. List rows show "Waiting · #n", read live from the queue query
   (`useQueuePlace`).
 
+### Download later
+
+A `waiting` download with a `start_at` still ahead (`is_scheduled()`). Set in
+the add dialog (yt-dlp URLs) or on any waiting row - Telegram and VPS included;
+not for torrents, which don't run here.
+
+- **Out of the line until its time**: `pump()`, `admit()` and `_run_set()` skip
+  it, so it blocks nobody, takes nobody's slot in a reorder and isn't looked at
+  by the disk guard. `admit(..., start_at=)` creates it without giving it a slot.
+- **At its time it joins the back of the line** as if added at that moment:
+  `_release_due()` (first thing in every `pump()`) clears `start_at` and ranks it
+  last, the earliest time first. Limits and the disk guard then apply as usual.
+  There is no timer - a time that passed while the server was down is released on
+  the first tick after startup.
+- **What uses the time up**: starting, finishing or failing
+  (`SCHEDULED_STATUSES` in `_apply_download_update()`), Start now, clearing it
+  (back of the line), and Retry/Resume of that one download - asking for it means
+  now. **A stop or pause keeps it**, so Resume all after Stop all schedules it
+  again (or just queues it, if the time has passed); pausing/skipping files of a
+  VPS pull doesn't touch it either (`admit_existing(keep_schedule=True)`).
+  Start now refused by the disk guard leaves it scheduled.
+- **Times**: stored in UTC; the API takes ISO with an offset only, refuses the
+  past (2 minutes' grace, which means now) and more than a year ahead. The browser
+  picks and shows its own local time (`utils/startAt.ts`): "02:00" today/tonight,
+  "Tue 14:00" within a week, never "tomorrow" (a page stays open past midnight).
+- **yt-dlp reads the page again when it starts**, so expired media links don't
+  matter. If the picked `format_id` is gone, `format_selector()` takes the best
+  quality up to `format_height` before falling back to the best there is. A
+  directly pasted file link that expires does fail, with a retry button.
+- The theme song waits too (`_joined()` sends the `start` event). The reply to a
+  Telegram download reads "Waiting until ..." in the server's time zone.
+- UI: violet everywhere. Row: "Starts 02:00" + a clock button; queue modal: its
+  own section, and a badge on the floating button; header: a count beside the "to
+  download" figure (a corner badge on a phone - the header has no spare width),
+  whose panel names the size and the next start. The per-disk forecast there does
+  count scheduled downloads. No event of its own: `queue:changed` + `stats`.
+
+## Audio-only downloads
+
+The add dialog's "Audio only" saves a link's sound as MP3 or M4A with cover and
+tags (title, artist, album, date - what yt-dlp knows). `backend/audio.py` owns
+it; the yt-dlp handler runs it. Settings → **Audio** (tab id `audio`) is one
+`audio_settings` setting `{folder, format, quality}`: default `mp3`, `best`,
+`DOWNLOAD_DIR/Music`.
+
+- **The choice lives on the record** (`downloads.audio` + `dest_base`), decided
+  when it is created, so queue, start time, requeue, retry and a restart never
+  read the settings again. `file` is the final name from the start.
+- **One music folder for every source, except a secured one**: its audio goes to
+  that source's own folder, since the music folder is in plain view. A folder
+  picked in the dialog always wins.
+- **The folder** (`folder_problem()`) must be absolute, not the OS's, and
+  writable. A missing one is only created inside `DOWNLOAD_DIR`; elsewhere it is
+  taken for an unmounted disk and the download fails with that reason.
+- **It works in `<folder>/.downlee-audio-<message_id>/`** and moves the result
+  out at the end, so a source file, cover or half-converted song never shows up
+  as music. `prepare()` drops what an interrupted conversion wrote and keeps the
+  downloaded bytes, `finish()` moves (a name taken meanwhile becomes " (2)" and
+  emits `download:renamed`), `discard()` goes with a delete. The disk guard and
+  the renamer look there for its bytes, not at a song of the same name.
+- **Quality**: AAC goes into an M4A as it is, whatever the quality. Otherwise
+  `best` is LAME V0 for MP3 and 256K for M4A.
+- **A failed cover or tag isn't a failure**: yt-dlp exits 1, but success is the
+  `DOWNLEE_AUDIO` line (`--print after_move`) naming a file of the right type.
+  M4A covers need **mutagen** (requirements.txt); without it yt-dlp falls back to
+  ffmpeg, whose cover some players don't show.
+- **Progress** stops at 98.9 while bytes arrive; 99 means ffmpeg is converting,
+  shown as "Converting…" (`isConverting()`, `utils/audio.ts`). Stopping kills
+  yt-dlp's whole process group, or its ffmpeg would go on.
+- **Never a movie**: no movie folder, theme or screenshots, no browser fallback.
+  Jellyfin/Plex are still told.
+- The folder is a configured destination ("Audio") in the explorer sidebar, the
+  disk guard and the duplicate finder, but not under Movies & themes
+  (`configured_destinations(audio=False)`).
+
+## Download Speed Limits
+
+Settings → **Speed limits** (tab id `speed`). One ceiling for all running local
+downloads together - Telegram, yt-dlp, VPS SFTP; not torrents, which run on the
+VPS. `backend/bandwidth.py` owns the settings, the schedule and the bucket.
+
+- **Settings**: one `speed_limits` JSON blob, `{limit, rules: [{id, enabled,
+  start, end, days, limit}]}`, limits in **bytes/s** (null = unlimited, floor
+  50 KB/s; the UI's MB is 1024² like every other size in the app).
+- **Precedence: the first enabled rule in the list covering now wins,
+  outright**; limits are never combined, and a rule saying "unlimited" beats the
+  base limit. No rule matching -> the base `limit`. A window belongs to the day
+  it **starts** on (Mon 22:00-06:00 runs into Tuesday), its end is exclusive,
+  start == end is 24 hours. Server local time, Monday = 0.
+- **Routes**: `GET /api/settings/speed-limits` -> the settings plus `current`
+  `{limit, rule_id}` (null id = the base), `next` `{at, limit, rule_id}` (the
+  next time the *limit* changes, not merely the rule), `now`, `tz`. `PUT` takes
+  `limit` and/or `rules` (the whole ordered list) and answers the same shape.
+- **The bucket is post-paid and first come first served.** A handler writes what
+  it received, then `limiter.acquire(n)` (thread) / `await acquire_async(n)`
+  (event loop) waits while the bucket is overdrawn; nothing received is dropped,
+  so resume is untouched. Payments go in 128 KB slices so different chunk sizes
+  get equal shares. Sleeps are at most 0.25 s and re-read the limit each time:
+  a save, a schedule boundary, a stop or a pause applies at once. With no limit
+  it costs a clock read. `limiter` is a process global that caches the settings;
+  conftest resets it per test.
+- **SFTP** also shrinks its request window under a limit (`_batch_size()`), or
+  8 MiB would arrive at line speed and then sit there. Keepalives come from
+  paramiko's own thread. **Telethon** has no request outstanding while a chunk
+  waits. A slowed download can outlive its Telegram file reference (hours), so a
+  retry after `FileReferenceExpiredError` refetches the message's media.
+- **yt-dlp** can't change `--limit-rate` once running, and restarting it loses
+  the bytes of a server without ranges. Instead `YtdlpGovernor` puts a small
+  plugin on its `PYTHONPATH` that replaces `FileDownloader.slow_down`: after each
+  block it reports the size over an inherited socketpair and waits for the grant
+  from the shared bucket. It is loaded on every run so a limit switched on later
+  reaches running downloads; without a limit it is one non-blocking read per
+  block. Limits of it: anything yt-dlp hands to **ffmpeg** (some live streams)
+  is not limited; if a yt-dlp ever breaks the plugin (an update is rolled back for
+  that, but not one done by hand), `--limit-rate`
+  (passed when a limit is in force at launch) still caps that process, unshared
+  and fixed, and a warning is logged. The browser fallback is limited only in
+  its direct (aiohttp) download, not when Chromium fetches the file. Theme songs
+  and URL checks are not counted.
+- **The watchdog**: recorded progress of a slowed download can stand still for
+  longer than `NET_STALL_SECONDS` (yt-dlp reports tenths of a percent - 50 MB on
+  a 50 GB file). `limiter.quiet_for(message_id)` says when it last received bytes
+  under the limit, and the stall sweep and the post-outage check leave it alone
+  while that is recent. One that really died receives nothing and is restarted.
+- UI: `components/SpeedLimitSettings.tsx`, `hooks/useSpeedLimits.ts` (optimistic,
+  saves run one at a time as each carries the whole rule list),
+  `utils/speedLimits.ts`. Numbers and times save on blur/Enter, not per key press,
+  since every save applies to running downloads. A new rule starts switched off.
+
+## Low-disk protection
+
+Settings → **Storage** (tab id `storage`, `components/LowDiskSettings.tsx`).
+`backend/disk_guard.py` knows about disks; `download_queue.py` decides with it.
+One `disk_guard` setting: `{enabled, min_free, disks: {mount point: bytes}}`.
+**On by default, 10 GB per disk**: a full system disk takes PostgreSQL down with
+the downloads, and 10 GB covers the database, logs and one yt-dlp merge while
+not mattering on a media disk. A minimum of 0 leaves a disk unprotected.
+
+- **Look, then lock.** `survey(rows)` does all the disk work *before* the queue
+  lock is taken: destination folder (`movie_folders.destination_base()`, so
+  `dest_base`, watched folders and mappings all count) -> mount point + free
+  space, and the bytes of a partial already there. Each folder is probed on its
+  own thread with a 2s deadline. `Ledger` is the arithmetic that runs under the
+  lock, in the same critical section that hands out the slot: running downloads'
+  remaining bytes are booked on their disk, then `free - booked - need` must
+  stay at or above the minimum. Handlers pass `admit(..., target={...})`, since
+  the record doesn't exist yet when its disk is looked at.
+- **Fails open.** A disk that errors or doesn't answer is not guarded; one stuck
+  probe isn't repeated until it returns.
+- **One filesystem is one disk** however often it is mounted (`_disk_of()`, by
+  `/dev/...`), or its free space would be promised twice.
+- **A full disk skips, it doesn't block**: `pump()` walks past a held download,
+  and a newcomer isn't kept behind one. A small download can therefore pass a
+  big one waiting for room on the same disk.
+- **Unknown size** counts as 1 GB. The running check catches a big one.
+- **While running** (`QueueRunner.tick()`, every 3s): a disk below its minimum
+  is `low`, and `send_back_low()` puts its downloads back to `waiting` through
+  `stop_one_download(requeue=True)` - rank and bytes kept, off the runner's
+  thread. It stays low until minimum + `resume_margin()` (1 GB, or 10% of the
+  minimum if more), so it doesn't flap. A yt-dlp download at 99%+ is joining its
+  streams and is left to finish. `stop_one_download(requeue=True)` doesn't
+  overwrite a download that finished, or that the user paused, meanwhile.
+- **Nothing fights it**: retry/resume go through `admit_existing()`, and the
+  watchdog asks `hold_for_space()` before restarting anything - a dead download
+  on a full disk joins the line instead.
+- **Start now passes the limits, not the disk**: it is refused with the reason,
+  since it would be sent straight back. Lower that disk's minimum to override.
+- **Telling people**: reasons live in memory (`reason_for()`; the next tick
+  rebuilds them after a restart) and reach the row and the queue modal as `hold`
+  on `/api/queue`'s waiting rows. `transitions()` emits `disk:hold` once per
+  disk going into or out of hold -> one toast (`utils/diskGuard.ts`).
+- yt-dlp names a stream's file `Title.f137.mp4`; `resume_download()` strips that
+  marker (`FORMAT_PART`), or a requeued download would restart under a doubled
+  name beside its own partial.
+- Not covered: explorer copies/uploads and theme songs. Nothing is ever deleted.
+- Tests: the autouse `roomy_disks` fixture fakes `_read_space`, so no test
+  depends on the machine's free space.
+
 ## Download Flow
 
 ### Telegram Downloads
@@ -702,8 +1021,49 @@ All API access goes through **React Query** (`@tanstack/react-query`):
 - Per-domain hooks in `frontend/src/hooks/` (`useDownloads`, `useTorrents`, `useVps`, `useTelegram`, `useSettings`, `useMisc`) wrap the `api/index.ts` fetchers — queries via `useQuery`/`useInfiniteQuery`, writes via `useMutation` with `onSuccess` invalidation. `api/index.ts` remains the transport layer.
 - **Realtime** (`hooks/useRealtime.ts`, mounted once in `Layout`): Socket.IO events **patch the query cache** via `setQueryData` (no refetch) — `download:new/progress/status/deleted/meta` update the `['downloads']` infinite-query pages; `stats` updates `qk.stats()`; a (re)connect invalidates once to resync.
 - **The downloads list keeps its scroll position** across pages: `DownloadsPage` saves `window.scrollY` into Layout's `downloadsScroll` ref when it unmounts (Layout also holds the filters and loaded pages, so the rows are there at once) and restores it on mount; a `?q=` link starts at the top. The search box is focused with `preventScroll`, or it would undo it.
+- **The downloads list by keyboard**: see *Downloads list shortcuts* below.
 - Live panels use `refetchInterval` (torrent list 20s) instead of `setInterval`.
 - Imperative/on-demand calls stay direct (FolderBrowser `browseVps`/`browseLocal`, `checkVideoFile`, URL builders, `setToken`).
+
+## Downloads list shortcuts
+
+↓/J and ↑/K move, Enter plays or opens, O opens the folder, F2 renames, R
+retries (or resumes a paused one), S stops, Delete deletes after asking, `/`
+goes to the search box, Esc leaves it (or the list), `?` lists them.
+`hooks/useListKeys.ts` owns the highlight and the one key listener;
+`utils/listKeys.ts` holds the decisions (pure, tested) and `SHORTCUTS`, which
+`components/ShortcutsHelp.tsx` shows - a new key is added in both `KEYS` and there.
+
+- **One path with the buttons.** `offeredActions()` (`utils/downloadActions.ts`)
+  says what a row offers; `DownloadItem` draws its buttons from it and its
+  `act(action)` calls the same handlers. Where there is no button, `whyNot()`
+  gives the reason and one short toast says it. A new row action goes there, not
+  into a second condition.
+- **The highlight is the real focus**: rows are `role="listitem"` with a roving
+  `tabIndex`, the active one `aria-current`. It shows only once a key is used
+  (`pointerdown` or focus elsewhere ends it), and without it no action key does
+  anything. The page still focuses the search box on load: Down goes into the
+  list, Esc just leaves. The keyboard enters at the row last used if it is on
+  screen (`downloadsRow` in Layout, so also after another page), else the first
+  one on screen.
+- **It follows the download, not the position**; if that one goes, the next row,
+  and in a new search/filter/sort the first.
+- **Any open layer blocks every key**, whoever opened it: `overlayOpen()` looks
+  for `role="dialog|alertdialog|menu|listbox"` or `data-blocks-keys`. So **every
+  modal needs its role** - a test fails for a `fixed inset-0` component without
+  one. The listener is capturing, so it asks before the dialog's own Escape has
+  taken it off the page. When a dialog closes and the focus falls to the body,
+  the row takes it back (MutationObserver on the body's children).
+- Keys are told by `e.key` (`/` and `?` may need Shift or AltGr), letters by
+  position only on layouts without Latin ones. Ctrl/Cmd/Alt, Shift+letter, IME
+  composition and typing are left alone; key repeat only moves. Enter on a
+  focused button or link stays that button's.
+- Scrolling keeps a row below the header (`data-page-header`) and above the
+  floating buttons it would lie under (`data-floating-button`, measured).
+- While keys are in use (`lib/inputMode.ts`) a row sliding under a resting mouse
+  doesn't open its thumbnail preview; in an open preview only ←/→ step through.
+- The hints (in the empty search box, and the keyboard button beside the sort
+  selects) are `sm:` and `pointer-fine:` only - nothing on phones or tablets.
 
 ## PWA
 
@@ -723,6 +1083,60 @@ User-defined regexes rewrite a download's filename **before the transfer starts*
 - `apply_to_existing(dry_run)` replays the chain over **completed downloads only**, so it can never race a running transfer. Collisions resolve via `unique_name()` (" (2)") rather than aborting the batch.
 
 Routes in `web_app/routes/rename_rules.py`; UI in `frontend/src/components/RenameRulesSettings.tsx` (Settings → Renaming), which previews rules against real filenames from the library and requires a dry run before it will touch anything.
+
+## Renaming a download
+
+`backend/download_rename.py`: the pencil on a finished row (`RenameDownloadModal`,
+`rename_download()`) and the file explorer's rename (`rename_path()`), over
+one engine so the two can't drift.
+
+- **A record is located, not stored as a path**, so following a rename means
+  finding every finished record whose located path (first existing
+  `candidate_file_paths()`, literal or with symlinks resolved - never the bare
+  filename) is at or below the renamed one, and setting the fields that
+  locate the new path: `file`, `subfolder`, and **`dest_base` as the pin**
+  when the settings no longer lead there (a renamed destination or parent
+  folder, or a same-named file in a folder looked in first). `dest_base` wins
+  for every source, not only VPS (`find_file()` takes it too). Each result
+  is checked to resolve before anything is touched. `url` never changes.
+- **Order**: refusals -> disk -> one transaction (`db.apply_rename()`:
+  records + `theme_downloads.movie_dir`) -> `download:renamed`. A failure on
+  disk or in the database renames everything back; if even that fails, the
+  error names what was left where. Nothing is ever overwritten (`_taken()`
+  tells a case-only rename on a case-insensitive disk from another file).
+- **From the list**: the stem is edited, the extension fixed; `clean_name()`
+  refuses separators, control characters, empty and too long names and drops
+  what a Windows share refuses. Sidecars named after the video go along (a
+  whitelist of types beside a loose file, everything in its own folder; not a
+  longer-named neighbour's, none when two videos share the stem). A movie
+  folder is renamed with its film only if it is the film's alone - no other
+  video at any depth, no other download's file, not a configured
+  destination; otherwise just the file. A VPS folder pull renames its top
+  folder (refused when that is a destination folder).
+- **From the explorer**: exactly the path asked for, no sidecars, extension
+  free. A folder that is, or contains, a configured destination may be
+  renamed: its finished downloads are pinned, **the settings keep the old
+  path** (the next download recreates it) and `warnings` says so in a toast.
+  A file no download points at is renamed as before (`fs.rename`).
+- **Unfinished downloads refuse** (409): not `done` can't be renamed from the
+  list, and nothing in either entrance may rename a path holding an
+  unfinished download's bytes (yt-dlp's `.part` names included) - a resume
+  finds them by name. A failed/stopped one with no bytes doesn't block, nor
+  does one whose file a finished download has since fetched.
+- **The movie-folder worker is held** (`mf.hold(paths)`): no theme/organise
+  job starts there during the rename, running ones get `HOLD_WAIT` (5s) and
+  then the rename answers "try again"; waiting theme jobs are moved to the
+  new folder. `_folder_lock` covers the daily job, which organises off the
+  worker.
+- **VR**: a projection guessed from the filename is pinned to
+  `vr_projection` when the new name has no tags; a lens profile (MKX200...)
+  can't be, so `note` says so.
+- **Still counted as pulled**: `pulled_copies()` finds files pulled one by one
+  wherever they are now (a whole-torrent pull and `fully_on_disk()` count
+  them), and `pulled_folder()` maps a torrent's files onto its renamed folder.
+- Cost: `get_download_locations()` reads only the locating columns; 5000
+  records take ~0.05s for a file, ~1s for a library folder.
+- Explorer *moves*, deletes and copies don't update records.
 
 ## File Explorer
 
@@ -988,31 +1402,66 @@ a pulled USB drive disappears from the sidebar.
 ## Video player (flat + VR + subtitles)
 
 `components/VideoPlayer.tsx` is the one player everything uses - the downloads
-list (`VideoPlayerModal`), the transfer-files modal and the explorer preview.
+list (`VideoPlayerModal`), the transfer-files modal and the explorer preview
+(`FilePreviewModal` hands a video to `VideoPlayerModal`).
 **One hidden `<video>` element carries the stream, the subtitle `<track>`s and
 the position; the three.js renderer (`VRVideoPlayer`) draws it for every
 projection, flat included**, as a `VideoTexture` - so every file opens in the
 same player with the same overlay controls, and a projection switch never
 reloads or rewinds. The browser's native controls are never shown.
 
+- **Full bleed.** `VideoPlayerModal` is `fixed`, `100dvh`, black, no card: the
+  picture reaches every edge and everything else is over it, inside the
+  safe-area insets. It is a dialog - focus moves in on open, Tab stays in
+  (`trapTab`), and focus goes back on close. An iPhone has no element
+  fullscreen; there the button is simply absent and the page is already full.
+- **Renderer and controls are separate.** `VRVideoPlayer` draws the picture and
+  owns the gestures on it and the headset session (`onTap`, `onXr`);
+  `components/player/PlayerControls.tsx` is every button, reading the element
+  through `useVideoState`. `timeupdate` therefore re-renders the controls only.
+- **Everything is on screen at 360px; there is no "more" menu.** Same elements
+  at every width, reordered by CSS: on a phone, time + mute + volume above the
+  seek bar and the buttons below it; from `sm` one row. The phone's bottom row at
+  its fullest is 4 x 44 + 3 x 48 = 320px of the 336 available - **a new button
+  there needs a new place**. Info, speed, subtitles and view are icon buttons;
+  the last three carry the current choice as a **badge** under the icon
+  (`projectionBadge()`: "Flat", "180 SBS", "Fisheye"; `subtitleBadge()`: "Off",
+  "EN"; "1.5×") in a fixed 48px button, so a longer choice never moves the
+  others. The full name is the `aria-label`/tooltip; "auto" (the detected
+  projection) is marked in the menu only. Each opens `PlayerMenu`: a bottom
+  sheet below `sm`, a popover over its button above. iOS ignores `volume`
+  writes, so `canSetVolume()` drops the slider there; mute stays.
+- **When the controls show** (`useIdleControls`): always while paused, a menu or
+  the details are open, the bar is dragged, or a mouse rests on them; otherwise
+  3 s after the last mouse move, key or focus. "Rests" means it moved there:
+  `pointerenter`/`leave` also fire when the bar appears or hides under a still
+  mouse, and acting on those kept the controls up forever. Hidden controls let taps
+  through but stay focusable, so Tab brings them back; the bars' gradient padding
+  always lets them through. The big centre play button (with
+  ±5 s) is for coarse pointers, and for everyone while paused.
 - **Flat is a fitted plane, not a sphere.** `fitFlatPlane()` (`utils/vr.ts`)
   sizes a unit plane `FLAT_DISTANCE` in front of the camera to the video's
   aspect ratio within the view (`object-fit: contain` in world units),
   refitted on resize and on `loadedmetadata`. OrbitControls are reset to the
   straight-ahead pose and disabled while flat - a sphere may have left the
   camera turned, and dragging a flat picture around makes no sense.
-- **The overlay carries what the native controls used to**: play/pause, seek,
-  mute + volume (hover/focus reveals the slider on small screens), a playback
-  speed select (`PLAYBACK_RATES`), the headset button and fullscreen. Keys:
-  space/K play, ←/→ ±5s, M mute, F fullscreen. **In a video the arrows are
-  the player's**: the explorer preview (`FilePreviewModal`) pages to the
-  previous/next file on ←/→ only for non-video files - otherwise one key
-  press would both seek and throw the playback away; its on-screen chevrons
-  still page. The chosen subtitle track is
-  always `hidden` (firing `cuechange`, never painted) and drawn on the
-  renderer's subtitle plane.
+- **Keys** (`VideoPlayer`): space/K play, ←/→ ±5s, M mute, F fullscreen; left
+  alone in form fields, with Ctrl/Cmd/Alt, and Space on a focused button (a mouse
+  click never leaves the focus on one). The seek bar is a `role="slider"` with
+  Home/End/PageUp/PageDown/↑/↓. **In a video the arrows are the player's**: the
+  explorer pages to the previous/next file on ←/→ only for non-video files; a
+  video has chevrons at the sides. **Escape** closes, in order: the open menu or
+  details panel, fullscreen, the player.
+- **Seek bar** (`SeekBar.tsx`): a 44px strip; a drag seeks once, on release, and
+  hover or drag shows a bubble with the time and the nearest picture, clamped to
+  the bar. A picture further than one interval away is not shown - the right one
+  isn't made yet. Stereo files show the left eye by cropping in CSS.
 - **Gestures on the picture** (`utils/playerGestures.ts` holds the decisions,
   pure and tested; the renderer only wires pointer events to them):
+  - *Single tap* (touch/pen) shows or hides the controls, once `DOUBLE_TAP_MS`
+    (280) has passed without a second tap - so a double tap never flickers them,
+    and the second tap can't land on a button the first one revealed. A mouse
+    click does nothing; moving it shows them.
   - *Double tap* - left third seeks back 5 s, right third forward 5 s, the
     middle toggles playback. `TapDetector` reads taps from raw pointer
     down/up (any pointer type), since `dblclick` is unreliable on touch
@@ -1049,7 +1498,7 @@ reloads or rewinds. The browser's native controls are never shown.
   plain FISHEYE → 180°; a fisheye picked by hand on an untagged name is 180°
   (`FISHEYE_FOV`). A manual pick is remembered per
   filename in `localStorage` (`rememberProjection`), cleared by picking the
-  detected one again. The toolbar select marks the guess with "· auto".
+  detected one again. The view menu marks the guess "auto".
 - **The sphere** (`VRVideoPlayer.tsx`): an inverted `SphereGeometry` with
   `phiStart = 3π/2 - phiLength/2` so the middle of the frame is straight ahead
   (-Z, where a headset looks at session start); 180° is half a sphere. Stereo
@@ -1073,15 +1522,12 @@ reloads or rewinds. The browser's native controls are never shown.
   instead: on `requestIdleCallback` after sign-in (`App`) and when any
   `VideoPlayer` mounts. The `Suspense` fallback is still there for a cold
   cache on a slow link.
-- **Fullscreen** is the whole player's (`wrapRef` in `VideoPlayer`), toolbar
-  included, so the subtitle/view pickers stay reachable. The only button is
-  the overlay's, next to the playback controls (`fullscreen`/
-  `onToggleFullscreen` props - the toolbar used to carry a twin). `F`
-  toggles it; hidden where `document.fullscreenEnabled` is false (iOS Safari).
-- **WebXR**: `renderer.xr.enabled`, `setAnimationLoop` (not rAF), a Glasses
+- **Fullscreen** is the whole player's (`wrapRef` in `VideoPlayer`), controls,
+  menus and details included.
+- **WebXR**: `renderer.xr.enabled`, `setAnimationLoop` (not rAF), a headset
   button shown only when `navigator.xr.isSessionSupported('immersive-vr')`
   resolves true. Drag (OrbitControls) outside a session, head tracking inside.
-- **Details (i)**: a toolbar button (shown when the player has a `subtitles`
+- **Details (i)**: a button in the bar (shown when the player has a `subtitles`
   source - a download id or an explorer path, the same thing the details are
   probed from) opens `VideoInfoPanel`: the summary line ("4K · HEVC 10-bit
   HDR10 · 2:04:11 · 23.4 GB"), the file and container, every video/audio/
@@ -1104,8 +1550,40 @@ reloads or rewinds. The browser's native controls are never shown.
   against the video's folder and stem before anything is read. The chosen
   track is `hidden` - still firing `cuechange`, not painted onto the `<video>`,
   which nobody sees - and the cue text is drawn on a canvas plane parented to
-  the camera, so it stays in front of you however you turn, headset included. `backend/subtitles.py`
+  the camera, so it stays in front of you however you turn, headset included.
+  It shrinks to a portrait phone's narrower view, and in a short one (a phone on its
+  side) moves up out of the controls' way while they show. `backend/subtitles.py`
   owns it; `web_app/helpers.subtitle_response()` is shared by both route pairs.
+
+### Seek previews
+
+`backend/seek_previews.py`; `hooks/useSeekPreviews.ts` on the client.
+
+- **Made only while a video is open.** The player starts asking on `loadeddata`
+  (so it never delays the first frame, and a file the browser can't play gets
+  none) and polls every 2 s while the answer is `working`. That poll is also the
+  "still watching" signal: 10 s (`PRESENCE_SECONDS`) without one and the work stops
+  after the frame in hand; what was made is kept. No job, download hook or folder
+  listing ever makes one.
+- **Spacing** is defined there and nowhere else - the API returns `interval` and
+  each frame's `at`, and the client uses those: `SEEK_PREVIEW_INTERVAL` (300 s),
+  tightened for a shorter video to give `SEEK_PREVIEW_MIN_COUNT` (10) pictures, never
+  below `SEEK_PREVIEW_MIN_INTERVAL` (10 s). 50 minutes and up are plain 5-minute
+  steps. Each picture is from the *middle* of its interval.
+- **One daemon thread, one ffmpeg at a time**, the explorer thumbnails' single
+  keyframe / one thread / nice + ionice technique, nearest the playback position
+  first, open videos taking turns. It adds `-copyts`: without it ffmpeg drops the
+  keyframe before the mark (negative timestamp) and decodes on to the next, or
+  yields nothing after the last one.
+- **Cache**: `SCREENSHOTS_DIR/.seek/<content key>-<spacing>/<n>.jpg` + `meta.json`
+  (the duration), keyed like the explorer thumbnails, so two viewers (or a renamed
+  file) share it. The whole frame is stored, both eyes; the client crops.
+  Written to a temp file and renamed. Failures are remembered for 10 minutes (three
+  in a row give up on the file); an unknown duration is `none`; a file written to
+  in the last minute is `waiting`.
+- **Cleanup**: the `sync_thumbnails` job calls `clear()`, which deletes all of them
+  under the module's lock, leaving a frame being written alone. They are made again
+  on the next open.
 
 ## VR headset feed (HereSphere / DeoVR)
 
@@ -1157,6 +1635,47 @@ doesn't have. `backend/vr.py` builds that JSON from the finished downloads;
   and the feed; an explorer path has no row, so it keeps the browser-only
   memory. Absolute URLs honour `X-Forwarded-Proto/Host`.
 - PLAY'A and players without a web library read SMB/DLNA, not this feed.
+
+## Duplicate finder
+
+Settings → **Storage** (tab id `storage`). `backend/duplicates.py` owns it;
+one scan at a time on its own daemon thread, scan and results in memory (a
+reload or another device sees them, a service restart drops them).
+
+- **Stages**: same size -> same first + last 64 KB -> same BLAKE2b of the
+  **whole** content. Only the last makes a group; nothing weaker is reported.
+  Biggest files first, so a cancelled scan (which keeps its confirmed groups)
+  has found what matters. A file is compared with its listing (size, mtime,
+  inode) on open and after hashing, and dropped if it changed.
+- **Low priority**: idle I/O class + nice 19 for the scan thread only
+  (`ioprio_set` through ctypes), plus a pause of 25% of each read's own
+  duration - that part works on disks whose scheduler ignores I/O classes.
+- **One copy = one inode.** Hard links are other names of the same copy; a
+  copy with a link count above 1 can only be the one that stays, since deleting
+  a name frees nothing. Folders are visited once by `(dev, inode)`, which
+  covers overlapping choices and bind mounts. FAT/exFAT have no stable inodes
+  (`UNSTABLE_INODE_FS`): there only the first mount is walked and the delete
+  re-check falls back to the edge hash.
+- **Left out**: symlinks, hidden files and folders, trash, `SCREENSHOTS_DIR`,
+  OS folders, partial files, paths of downloads that aren't `done`, sources of
+  a running explorer copy/move (a move deletes its source at the end), anything
+  with an mtime *or ctime* in the last 2 minutes. Network mounts and stacked
+  ones (`fuse.*` such as mergerfs, overlay) are refused/skipped: one file shows
+  up there under two inodes, and deleting "one" would delete both.
+- **Hidden rule**: the nearest configured destination above a file decides
+  (`Visibility`), plus the actual files of hidden downloads that landed in a
+  shared folder. A locked scan doesn't read them; a locked view of an unlocked
+  scan drops those copies, never hints at them, and can't delete them.
+- **`delete()` checks, per file, right before it goes**: the path is in this
+  scan's results; a copy of the group that isn't being deleted is still as it
+  was scanned; the file itself too (stat last); not the same inode; no other
+  hard links; not in use. Then `files.delete()`, so its guards, read-only mode
+  and the trash apply. Selecting every copy of a group is refused outright. A
+  file that changed leaves the results and never counts as the survivor.
+- UI: `components/DuplicateFinder.tsx`, selection rules in
+  `utils/duplicates.ts`. "Select all but the oldest / newest / those in a
+  folder" only ticks boxes, for the groups on screen (30 per page); a new filter
+  clears the selection.
 
 ## The VPS as an explorer drive
 
@@ -1380,6 +1899,95 @@ is the transport.
 - Tests: an autouse `movie_worker` fixture (conftest) swaps the worker for a
   recorder and `_cut` for a copy (`worker.cuts` records the starts), so no test starts a thread that outlives its database or a real
   yt-dlp search; `_run` is faked where a theme fetch is exercised.
+
+## Media server refresh (Jellyfin / Plex)
+
+Settings → **Media servers** (tab id `media-servers`). A finished download is
+announced to every enabled server, so the title shows up without waiting for
+its scheduled scan. `backend/media_servers.py` owns it;
+`web_app/routes/media_servers.py` is the transport. Two settings:
+`media_servers` (config, key Fernet-encrypted) and `media_server_status` (last
+outcome per server) - separate, so the worker never rewrites the config.
+
+- **Trigger**: `movie_folders.download_event(id, 'done')` calls
+  `download_finished()`, which covers Telegram, yt-dlp and VPS whatever the
+  folder's options; so does the file-status route when skipping the last
+  missing file finishes a pull. A saved theme, an organise run that moved
+  something and a rename that downloads followed call `path_changed()`. All of them only drop a note in memory.
+- **Worker**: one lazy daemon thread; `tick(now)` does the work, so the tests
+  drive it without a thread or a clock (`autostart=False`). Notes are debounced
+  30 s after the last one, at most 120 s after the first. The download's path
+  is looked up **then**, not when noted, so a movie organised in between is
+  found where it is.
+- **Targeted, else full.** The server lists its libraries' folders. A mapped
+  path inside one: Jellyfin `POST /Library/Media/Updated` with all paths, Plex
+  `POST /library/sections/<id>/refresh?path=<folder>` per folder (a loose file
+  means its folder; 404/405 retries as the GET older servers take). A path
+  outside them all - usually a missing mapping - means a full scan, unless
+  `full_scan_fallback` is off (then `skipped`); so do more than `MAX_PATHS`.
+  Jellyfin accepts any path with a 204, which is why the libraries are
+  checked first. It also waits its own `LibraryMonitorDelay` (60 s by default)
+  before looking.
+- **Path mappings** (`{from: DownLee, to: server}`, longest prefix wins,
+  Windows targets keep their backslashes). Test connection lists the library
+  folders as the server sees them, which is what `to` has to match.
+- **Retries**: no answer, 5xx and 429 are tried again after 1, 5 and 15 min,
+  then recorded as `error`; the missed paths go along with the next finished
+  download (in memory - a restart drops them). A rejected key, a redirect or a
+  404 isn't retried. The download is never affected.
+- **The key** goes out only as a header (Jellyfin `Authorization: MediaBrowser
+  Token="..."` - `X-Emby-Token` and `api_key` are its legacy forms; Plex
+  `X-Plex-Token`). Redirects and proxies are not followed, exceptions are
+  turned into our own words (`http.client` quotes a rejected header), and a
+  stored key is refused for a new address until it is typed again. Status
+  messages count paths, never name them - a download may be secured.
+- Tests: the autouse `media_worker` fixture (conftest) gives every test a
+  threadless worker and makes any unfaked `_request` fail.
+
+## Status page
+
+Settings → **Status** (tab id `status`, second in the list so `/settings` and the
+hidden-tab fallback still land on Password). One list that says whether
+everything works: internet, Telegram, the VPS, each torrent client, Jellyfin /
+Plex, the database, yt-dlp, ffmpeg and the background workers.
+`backend/status.py` decides; `backend/heartbeat.py` is what the workers write to.
+
+- **Workers report from their own loop**: `heartbeat.register(id, every=)` on
+  the thread, then `begin` / `fail(error)` / `end` around each turn, and
+  `doing(id, label, limit)` around a long job. `judge()` turns that into a
+  state: thread gone, one turn running past `stuck_after`, no turn for twice
+  its interval (at least a minute more), or three failed turns in a row (one for the
+  hourly autoSync) are problems. A single failure stays `ok` and is shown as the
+  last error. **A new worker loop needs these calls and a line in
+  `_Snapshot._parts()`.** The functions never raise and ignore a worker that
+  didn't register. Errors a loop swallows itself have to be passed to `fail()`
+  too (autoSync's failed login was only logged). The movie-folder pool has
+  `_Worker.health()` instead (several threads, started on demand); the asyncio
+  loop behind yt-dlp is asked to run a callback.
+- **Checks run only when the page asks** (`_Checks`), each on its own thread. A
+  request waits 1s for them, then answers with `checking: true` on the rest and
+  the page asks again every second (else every 30s, not in a background tab).
+  Past its deadline a check is a problem, "didn't answer", and never runs twice
+  at once. Results are kept 60s (yt-dlp 15 min) and dropped when the settings
+  they belong to change (`tag`). Check again skips that, within 3s of itself.
+- **Few logins**: the VPS goes over the explorer's pooled session
+  (`vps_session`); a torrent client the torrent watcher polls anyway reports
+  through `heartbeat.observe()` and isn't asked; a rejected login is left alone
+  for 10 min (qBittorrent bans addresses that keep trying).
+- **Taken as known, not checked**: internet is the watchdog's last probe (left
+  out with `NET_WATCHDOG=0`), a media server is how its last refresh went. A
+  scheduled job whose last run failed is the Job scheduler's problem.
+- **Texts are cleaned before they are kept** (`safe_text`): logins, tokens,
+  addresses past the host, SQL and - for worker errors - file paths, which may
+  be secured. The full text is in the log. Hidden torrent clients and secured
+  autoSync folders only count with `include_hidden`.
+- With the database down no login can be checked, so the routes answer 503
+  with that reason and the page shows it.
+- UI: `components/StatusSettings.tsx`, `hooks/useStatus.ts`, `utils/status.ts`
+  (problems first, then groups). The link to a fix is only drawn when that
+  settings tab is currently shown.
+- Not covered: per-transfer threads, the thumbnail pool, seek previews.
+- Tests: the autouse `_reset_status` fixture clears both modules' memory.
 
 ## Logging
 

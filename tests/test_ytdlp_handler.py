@@ -306,13 +306,16 @@ def test_check_url_passes_cookies(dl, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize('stderr, error', [
-    ('ERROR: Unsupported URL: https://x', 'Unsupported URL'),
-    ('ERROR: [youtube] 1: Video unavailable', 'Video unavailable'),
-    ('ERROR: Private video. Sign in', 'Private video'),
-    ('ERROR: something else entirely', 'ERROR: something else entirely'),
+    ('ERROR: Unsupported URL: https://x', 'ERROR: Unsupported URL: https://x'),
+    # The warnings before it used to push the reason past a 200-character cut
+    ('WARNING: ' + 'w' * 300 + '\nERROR: [youtube] 1: Video unavailable', 'ERROR: [youtube] 1: Video unavailable'),
+    # ...except the one that explains the error
+    ('WARNING: [youtube] The provided YouTube account cookies are no longer valid. x\nERROR: a\nERROR: a',
+     'WARNING: [youtube] The provided YouTube account cookies are no longer valid. x\nERROR: a'),
+    ('Traceback: odd', 'Traceback: odd'),
     ('', 'Unknown error'),
 ])
-def test_check_url_maps_known_failures(dl, monkeypatch, stderr, error):
+def test_check_url_gives_ytdlps_own_reason(dl, monkeypatch, stderr, error):
     monkeypatch.setattr(yh.subprocess, 'run', lambda *a, **k: completed(stderr=stderr, returncode=1))
     assert dl.check_url('https://x/1') == {'supported': False, 'error': error}
 
@@ -513,8 +516,19 @@ def test_already_downloaded_finishes_early(dl, db, sock, spawn):
     row = db.get_download_by_message_id('m1')
     assert row['status'] == 'done' and row['progress'] == 100
     assert sock.of('download:progress') == []     # returned before the next line
-    assert proc.returncode is None                 # process.wait() never ran
     assert 'm1' not in dl.processes
+
+
+def test_a_finished_part_of_a_resumed_download_is_not_the_end(dl, db, sock, spawn):
+    """Resumed while fetching the audio: the video part is whole already, but
+    the audio and the merge are still to come."""
+    record(db)
+    proc = StubProcess(['[download] /x/clip.f137.mp4 has already been downloaded',
+                        '[download]  50.0% of 10.00MiB at 1.00MiB/s ETA 00:05'])
+    spawn.process = proc
+    run(dl.download('https://x/1', 'm1'))
+    assert len(sock.of('download:progress')) == 1
+    assert proc.returncode == 0 and db.get_download_by_message_id('m1')['status'] == 'done'
 
 
 # --- download(): failure, fallback, cancel ----------------------------------
@@ -547,10 +561,12 @@ def test_both_methods_failing_marks_failed_with_the_reason(dl, db, sock, spawn, 
     run(dl.download('https://x/1', 'm1'))
     row = db.get_download_by_message_id('m1')
     assert row['status'] == 'failed' and row['speed'] == 0
-    assert row['error'] == 'Browser fallback not available (Playwright not installed)'
-    assert sock.of('download:status')[-1] == {
-        'message_id': 'm1', 'status': 'failed',
-        'error': 'Browser fallback not available (Playwright not installed)'}
+    # yt-dlp's reason first: the fallback's says nothing about why it failed
+    assert row['error'] == ('ERROR: HTTP Error 403: Forbidden\n'
+                            'Browser fallback: Browser fallback not available (Playwright not installed)')
+    event = sock.of('download:status')[-1]
+    assert event['status'] == 'failed' and event['error'] == row['error']
+    assert event['error_info']['code'] == 'http_403'
 
 
 def test_a_fallback_without_a_reason_gets_a_default_one(dl, db, spawn, monkeypatch):
@@ -810,6 +826,14 @@ def test_resume_restarts_from_the_record(dl, db, sock, scheduled):
     assert 'm1' in dl.download_tasks
 
 
+def test_resume_takes_the_stream_marker_off_the_name(dl, db, scheduled):
+    # The record is named after the stream being fetched; kept, the marker
+    # would be added twice and the .part never found
+    row = record(db, status='waiting', file='Clip.f137.mp4')
+    assert dl.resume_download(row, LOOP)
+    assert scheduled[0]['args']['custom_title'] == 'Clip'
+
+
 def test_resume_handles_a_file_without_extension(dl, db, scheduled):
     assert dl.resume_download({'url': 'https://x/1', 'message_id': 'm1', 'file': 'bare'}, LOOP)
     assert scheduled[0]['args']['custom_title'] == 'bare'
@@ -928,34 +952,3 @@ def test_ytdlp_version_route_reports_a_broken_binary(app, client, auth, monkeypa
     monkeypatch.setattr(subprocess, 'run', missing)
     body = client.get('/api/jobs/ytdlp-version', headers=auth).get_json()
     assert body['version'] is None and 'yt-dlp' in body['error']
-
-
-def test_ytdlp_upgrade_job_pip_installs_into_the_venv(client, auth, monkeypatch):
-    from backend import jobs
-    calls = []
-    versions = iter(['2025.12.01', '2026.01.01'])
-
-    def fake_run(cmd, **k):
-        calls.append(cmd)
-        if cmd[1:] == ['--version']:
-            return completed(stdout=next(versions) + '\n')
-        return completed()
-    monkeypatch.setattr(jobs.subprocess, 'run', fake_run)
-    body = client.post('/api/jobs/ytdlp-upgrade', headers=auth).get_json()
-    assert body['old_version'] == '2025.12.01' and body['new_version'] == '2026.01.01'
-    assert body['upgraded'] is True
-    assert calls[0][0] == YtdlpDownloader.YTDLP_PATH
-    assert calls[1][-3:] == ['install', '--upgrade', 'yt-dlp'] and calls[1][0].endswith('venv/bin/pip')
-
-
-def test_ytdlp_upgrade_job_surfaces_a_pip_failure(client, auth, monkeypatch):
-    from backend import jobs
-
-    def fake_run(cmd, **k):
-        if cmd[1:] == ['--version']:
-            return completed(stdout='2025.12.01')
-        return completed(stderr='No matching distribution', returncode=1)
-    monkeypatch.setattr(jobs.subprocess, 'run', fake_run)
-    res = client.post('/api/jobs/ytdlp-upgrade', headers=auth)
-    assert res.status_code == 500
-    assert 'No matching distribution' in res.get_json()['error']

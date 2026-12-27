@@ -3,12 +3,21 @@ import { screen, fireEvent, waitFor, within } from '@testing-library/react';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
 import { deferred } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import { AddUrlModal } from './AddUrlModal';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
+
+import { fetchAudioSettings, saveAudioSettings, type AudioSettings } from '../api/audio';
 
 vi.mock('../api', () => ({
   fetchTorrentConfig: vi.fn(), fetchVpsFolders: vi.fn(), fetchMappings: vi.fn(),
   addTorrent: vi.fn(), addTorrentFile: vi.fn(), checkUrl: vi.fn(), downloadUrl: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn(),
+  browseLocal: vi.fn(),
+}));
+vi.mock('../api/audio', () => ({ fetchAudioSettings: vi.fn(), saveAudioSettings: vi.fn() }));
+vi.mock('./FolderBrowser', () => ({
+  FolderBrowser: ({ onConfirm }: { onConfirm: (paths: string[]) => void }) => <button onClick={() => onConfirm(['/mnt/Mixes'])}>pick folder</button>,
 }));
 
 const clientConfig = (over: Partial<api.TorrentClientConfig> = {}): api.TorrentClientConfig => ({
@@ -39,7 +48,7 @@ const typeUrl = (value: string) => fireEvent.change(urlInput(), { target: { valu
 
 const renderModal = (props: Partial<React.ComponentProps<typeof AddUrlModal>> = {}) => {
   const onClose = vi.fn();
-  const utils = renderWithClient(<AddUrlModal isOpen onClose={onClose} {...props} />);
+  const utils = renderWithClient(<AddUrlModal isOpen onClose={onClose} {...props} />, { router: true });
   return { ...utils, onClose };
 };
 
@@ -48,11 +57,12 @@ beforeEach(() => {
   vi.mocked(api.fetchTorrentConfig).mockResolvedValue(torrentConfig());
   vi.mocked(api.fetchVpsFolders).mockResolvedValue([folder(1, '/home/u/watched', { auto_sync: true }), folder(2, '/home/u/other'), folder(3, '/home/u/gone', { active: false })]);
   vi.mocked(api.fetchMappings).mockResolvedValue([mapping()]);
+  vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
 });
 
 describe('AddUrlModal - basics', () => {
   it('renders nothing while closed', () => {
-    renderWithClient(<AddUrlModal isOpen={false} onClose={() => {}} />);
+    renderWithClient(<AddUrlModal isOpen={false} onClose={() => {}} />, { router: true });
     expect(screen.queryByText('Add URL Download')).toBeNull();
   });
 
@@ -135,16 +145,122 @@ describe('AddUrlModal - URL check and download', () => {
     await waitFor(() => expect(api.downloadUrl).toHaveBeenCalledWith(expect.objectContaining({ format_id: 'best', title: 'A video', filesize: 3 * 1024 ** 2 })));
   });
 
-  it('a download failure is left to the list - nothing is shown here', async () => {
+  describe('audio only', () => {
+    const settings = (over: Partial<AudioSettings> = {}): AudioSettings => ({
+      folder: '/dl/Music', is_default: true, default_folder: '/dl/Music', problem: null, format: 'm4a', quality: '256', ...over,
+    });
+    const sound = (over: Partial<NonNullable<UrlCheckResult['audio']>> = {}) => ({
+      aac: true, only: false, size: { mp3: 500, m4a: 400 }, folder: '/dl/Music', ...over,
+    });
+    const check = async (audio: UrlCheckResult['audio'], saved = settings()) => {
+      vi.mocked(fetchAudioSettings).mockResolvedValue(saved);
+      vi.mocked(api.checkUrl).mockResolvedValue(checkResult({ audio }));
+      vi.mocked(api.downloadUrl).mockResolvedValue({ error: null } as never);
+      renderModal();
+      typeUrl('https://youtube.com/1');
+      fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+      await screen.findByText('URL supported');
+    };
+    const download = () => screen.getByRole('button', { name: /^Download/ });
+    const sent = async () => {
+      fireEvent.click(download());
+      await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+      return vi.mocked(api.downloadUrl).mock.calls[0][0];
+    };
+
+    it('is not offered for a link without sound', async () => {
+      await check(null);
+      expect(screen.queryByRole('group', { name: 'What to save' })).toBeNull();
+      expect(fetchAudioSettings).not.toHaveBeenCalled();
+    });
+
+    it('starts from the settings and leaves the rest of the choice to them', async () => {
+      await check(sound());
+      expect(screen.getAllByRole('radio')).toHaveLength(3);
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      expect(screen.queryAllByRole('radio')).toEqual([]);
+      expect(screen.queryByText('/dl/YouTube')).toBeNull();   // the source's own folder is for its videos
+      expect(screen.getByText('/dl/Music')).toBeInTheDocument();
+      expect(await screen.findByText('Original sound, not converted')).toBeInTheDocument();
+      expect(download()).toHaveTextContent('(M4A)');
+      expect(await sent()).toEqual({ url: 'https://youtube.com/1', title: 'A video', filesize: 400, audio: { format: 'm4a' } });
+    });
+
+    it('takes another format, quality and folder for this one', async () => {
+      await check(sound());
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      fireEvent.click(screen.getByRole('button', { name: 'mp3' }));
+      fireEvent.change(screen.getByRole('combobox', { name: 'Audio quality' }), { target: { value: '320' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+      fireEvent.click(screen.getByText('pick folder'));
+      expect(screen.getByText('/mnt/Mixes')).toBeInTheDocument();
+      expect(await sent()).toEqual({
+        url: 'https://youtube.com/1', title: 'A video', filesize: 500, audio: { format: 'mp3', quality: '320', folder: '/mnt/Mixes' },
+      });
+      expect(saveAudioSettings).not.toHaveBeenCalled();
+    });
+
+    it('is picked already when there is no picture', async () => {
+      await check(sound({ only: true, aac: false }));
+      expect(screen.getByRole('button', { name: 'Audio only' })).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: 'Original file' }));
+      expect(await sent()).toMatchObject({ format_id: 'f720' });
+      expect(vi.mocked(api.downloadUrl).mock.calls[0][0]).not.toHaveProperty('audio');
+    });
+
+    it('a music folder that is gone holds it back until another is picked', async () => {
+      await check(sound(), settings({ problem: '/dl/Music is not there' }));
+      expect(download()).toBeEnabled();   // the video goes elsewhere
+      fireEvent.click(screen.getByRole('button', { name: 'Audio only' }));
+      expect(await screen.findByRole('alert')).toHaveTextContent('/dl/Music is not there');
+      expect(download()).toBeDisabled();
+      fireEvent.click(screen.getByRole('button', { name: 'Change folder' }));
+      fireEvent.click(screen.getByText('pick folder'));
+      expect(download()).toBeEnabled();
+    });
+  });
+
+  it('schedules for a quick choice, or a time that is still ahead', async () => {
+    vi.mocked(api.checkUrl).mockResolvedValue(checkResult());
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: null } as never);
+    renderModal();
+    expect(screen.queryByRole('group', { name: 'Start at' })).toBeNull();
+    typeUrl('https://vimeo.com/1');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    await screen.findByText('URL supported');
+    fireEvent.click(screen.getByRole('button', { name: 'Other…' }));
+    const field = screen.getByLabelText('Start date and time');
+    fireEvent.change(field, { target: { value: '2020-01-01T10:00' } });
+    expect(screen.getByRole('button', { name: /Schedule/ })).toBeDisabled();
+    fireEvent.keyDown(screen.getByPlaceholderText('A video'), { key: 'Enter' });   // no way round it
+    expect(api.downloadUrl).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'In 1 hour' }));
+    fireEvent.click(screen.getByRole('button', { name: /Schedule/ }));
+    await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+    const sent = vi.mocked(api.downloadUrl).mock.calls[0][0].start_at!;
+    expect(sent).toMatch(/Z$/);
+    expect(Math.abs(Date.parse(sent) - Date.now() - 3600_000)).toBeLessThan(5000);
+  });
+
+  it('a magnet has no start time', () => {
+    renderModal();
+    typeUrl('magnet:?xt=urn:btih:abc');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    expect(screen.queryByRole('group', { name: 'Start at' })).toBeNull();
+  });
+
+  it('a refused or failed add is toasted - the dialog is gone and the list has no row for it', async () => {
+    const captured = captureToasts();
     vi.mocked(api.checkUrl).mockResolvedValue(checkResult({ formats: [] }));
-    vi.mocked(api.downloadUrl).mockRejectedValue(new Error('nope'));
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: 'nope' });
     const { onClose } = renderModal();
     typeUrl('https://vimeo.com/1');
     fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
     await screen.findByText('URL supported');
     expect(screen.queryByText('Quality:')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /Download/ }));
-    await waitFor(() => expect(api.downloadUrl).toHaveBeenCalled());
+    await waitFor(() => expect(captured.toasts[0]).toMatchObject({ type: 'error', message: 'nope' }));
+    captured.stop();
     expect(onClose).toHaveBeenCalled();
   });
 
@@ -159,6 +275,30 @@ describe('AddUrlModal - URL check and download', () => {
     expect(await screen.findByText('URL not supported')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
     expect(await screen.findByText('Failed to check URL')).toBeInTheDocument();
+  });
+
+  it('a reason the server knows is explained, and its button closes the dialog', async () => {
+    vi.mocked(api.checkUrl).mockResolvedValue({ supported: false, error: 'ERROR: raw', error_info: {
+      code: 'private', title: 'This video is private', hint: 'Sign in.', action: { kind: 'settings', tab: 'cookies', label: 'Update cookies' } } });
+    const { onClose } = renderModal();
+    typeUrl('https://example.com/a');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    expect(await screen.findByText('This video is private')).toBeInTheDocument();
+    expect(screen.queryByText('ERROR: raw')).toBeNull();
+    fireEvent.click(await screen.findByRole('button', { name: 'Update cookies' }));
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('a download refused on the spot is toasted: it has no row to say why', async () => {
+    const toasts = captureToasts();
+    vi.mocked(api.checkUrl).mockResolvedValue(checkResult());
+    vi.mocked(api.downloadUrl).mockResolvedValue({ error: 'ERROR: odd' });
+    renderModal();
+    typeUrl('https://example.com/a');
+    fireEvent.click(screen.getByRole('button', { name: 'Check URL' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Download/ }));
+    await waitFor(() => expect(toasts.titles()).toEqual(["Couldn't add the download"]));
+    toasts.stop();
   });
 
   it('shows a spinner while checking and ignores Enter meanwhile', async () => {

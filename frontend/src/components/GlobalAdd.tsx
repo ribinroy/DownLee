@@ -3,6 +3,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, HardDrive, Magnet, AlertCircle } from 'lucide-react';
 import { ROUTES } from '../routes';
 import { AddUrlModal } from './AddUrlModal';
+import { onAddUrl } from '../lib/addUrl';
+import { isTyping } from '../utils/listKeys';
 import { DownloadQueueButton } from './DownloadQueue';
 
 export const isTorrentFile = (f: File) =>
@@ -14,12 +16,6 @@ export const OWN_DROP_ATTR = 'data-own-drop';
 
 const inOwnDropZone = (target: EventTarget | null) =>
   target instanceof Element && !!target.closest(`[${OWN_DROP_ATTR}]`);
-
-const isTyping = (target: EventTarget | null) => {
-  const el = target as HTMLElement | null;
-  if (!el || !el.tagName) return false;
-  return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
-};
 
 /**
  * Starting a download from anywhere in the app: the floating + (and the queue
@@ -62,6 +58,13 @@ export function GlobalAdd({ showSecured, vpsReady, onStop }: {
     document.addEventListener('paste', handlePaste);
     return () => document.removeEventListener('paste', handlePaste);
   }, [open]);
+
+  // A link handed over by another part of the app (lib/addUrl)
+  useEffect(() => onAddUrl(url => {
+    setDroppedTorrents(null);
+    setPastedUrl(url);
+    setOpen(true);
+  }), []);
 
   // Drop a .torrent anywhere -> the add dialog, preloaded with it. The
   // listeners are window-wide and swallow every file drop outside an own drop
@@ -140,7 +143,7 @@ export function GlobalAdd({ showSecured, vpsReady, onStop }: {
   return (
     <>
       {showVps && (
-        <div className="group fixed bottom-20 right-4 sm:bottom-24 sm:right-6 z-40">
+        <div data-floating-button className="group fixed bottom-20 right-4 sm:bottom-24 sm:right-6 z-40">
           <button
             onClick={() => navigate(ROUTES.VPS)}
             aria-label="VPS files"
@@ -162,7 +165,7 @@ export function GlobalAdd({ showSecured, vpsReady, onStop }: {
         className={showVps ? 'bottom-36 sm:bottom-[10.5rem]' : 'bottom-20 sm:bottom-24'}
       />
 
-      <div className="group fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40">
+      <div data-floating-button className="group fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40">
         <button
           onClick={() => setOpen(true)}
           aria-label="Add URL download"

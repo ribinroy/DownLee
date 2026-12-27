@@ -1,9 +1,9 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard } from 'lucide-react';
+import { Loader2, CheckCircle, Key, Globe, Cookie, Wrench, Server, Send, TerminalSquare, Users, Wand2, Gauge, Glasses, EyeOff, Clapperboard, HardDrive, Tv, Timer, Activity, Music } from 'lucide-react';
 import type { SyncThumbnailsResult } from '../api';
 import {
-  useCookies, useSaveCookies, useSyncThumbnails, useYtdlpVersion, useUpgradeYtdlp,
+  useCookies, useSaveCookies, useSyncThumbnails,
   useJobSchedules, useCheckFiles, useThemeSync, useHiddenSettingsTabs,
 } from '../hooks/useSettings';
 import { SettingsVisibility } from '../components/SettingsVisibility';
@@ -20,14 +20,21 @@ import { settingsTab } from '../routes';
 import { RenameRulesSettings } from '../components/RenameRulesSettings';
 import { SessionsSettings } from '../components/SessionsSettings';
 import { SpeedTestSettings } from '../components/SpeedTestSettings';
+import { SpeedLimitSettings } from '../components/SpeedLimitSettings';
 import { VrSettings } from '../components/VrSettings';
+import { MediaServersSettings } from '../components/MediaServersSettings';
 import { FolderSettings } from '../components/FolderSettings';
+import { AudioSettings } from '../components/AudioSettings';
+import { DuplicateFinder } from '../components/DuplicateFinder';
+import { YtdlpUpdateCard } from '../components/YtdlpUpdateCard';
+import { StatusSettings } from '../components/StatusSettings';
+import { LowDiskSettings } from '../components/LowDiskSettings';
 import { clearToken } from '../api';
 import { formatBytes } from '../utils/format';
 import { useErrorToast, useSuccessToast, notify } from '../lib/notify';
 
-type TabType = 'password' | 'sources' | 'folders' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | typeof VISIBILITY_TAB;
-const TAB_IDS: TabType[] = ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network', VISIBILITY_TAB];
+type TabType = 'password' | 'sources' | 'folders' | 'audio' | 'renaming' | 'cookies' | 'jobs' | 'vps' | 'telegram' | 'queries' | 'users' | 'network' | 'vr' | 'storage' | 'media-servers' | 'speed' | 'status' | typeof VISIBILITY_TAB;
+const TAB_IDS: TabType[] = ['password', 'status', 'sources', 'folders', 'audio', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage', VISIBILITY_TAB];
 
 export function SettingsPage() {
   const { refreshDownloads, showSecured } = useLayoutContext();
@@ -53,9 +60,7 @@ export function SettingsPage() {
   const cookiesQuery = useCookies(activeTab === 'cookies');
   const saveCookiesMut = useSaveCookies();
   const syncMut = useSyncThumbnails();
-  const ytdlpQuery = useYtdlpVersion(activeTab === 'jobs');
   const schedulesQuery = useJobSchedules(activeTab === 'jobs');
-  const upgradeMut = useUpgradeYtdlp();
 
   // Password state
   const [currentPassword, setCurrentPassword] = useState('');
@@ -111,16 +116,6 @@ export function SettingsPage() {
     onError: e => notify({ type: 'error', title: 'File check failed', message: e.message }),
   });
 
-  // yt-dlp upgrade state
-  const [ytdlpResult, setYtdlpResult] = useState<{ old_version?: string; new_version?: string; upgraded?: boolean } | null>(null);
-  useSuccessToast(ytdlpResult && (ytdlpResult.upgraded
-    ? `${ytdlpResult.old_version} → ${ytdlpResult.new_version}`
-    : `Already up to date (${ytdlpResult.new_version})`), ytdlpResult?.upgraded ? 'yt-dlp upgraded' : 'yt-dlp');
-  const [ytdlpError, setYtdlpError] = useState<string | null>(null);
-  useErrorToast(ytdlpError, 'yt-dlp upgrade failed');
-  const ytdlpUpgrading = upgradeMut.isPending;
-  const ytdlpVersion = ytdlpResult?.new_version ?? ytdlpQuery.data?.version ?? null;
-
   // Seed the editable cookies textarea when the query resolves.
   useEffect(() => {
     if (cookiesQuery.data !== undefined) setCookiesContent(cookiesQuery.data);
@@ -139,18 +134,6 @@ export function SettingsPage() {
       }
     } catch {
       setCookiesError('Failed to save cookies');
-    }
-  };
-
-  const handleYtdlpUpgrade = async () => {
-    setYtdlpError(null);
-    setYtdlpResult(null);
-    try {
-      const result = await upgradeMut.mutateAsync();
-      if (result.error) setYtdlpError(result.error);
-      else setYtdlpResult(result);
-    } catch {
-      setYtdlpError('Failed to upgrade yt-dlp');
     }
   };
 
@@ -192,8 +175,10 @@ export function SettingsPage() {
 
   const tabs: { id: TabType; label: string; description: string; icon: typeof Key; show: boolean }[] = [
     { id: 'password', label: 'Password', description: 'Change your account password', icon: Key, show: true },
+    { id: 'status', label: 'Status', description: 'Is everything working?', icon: Activity, show: true },
     { id: 'sources', label: 'Sources', description: 'Per-source folders & defaults', icon: Globe, show: true },
     { id: 'folders', label: 'Movies & themes', description: 'Movie folders & theme songs', icon: Clapperboard, show: true },
+    { id: 'audio', label: 'Audio', description: 'Music folder, format & quality', icon: Music, show: true },
     { id: 'renaming', label: 'Renaming', description: 'Rewrite filenames before download', icon: Wand2, show: true },
     { id: 'cookies', label: 'Cookies', description: 'yt-dlp browser cookies', icon: Cookie, show: true },
     { id: 'telegram', label: 'Telegram', description: 'Account login & monitored channels', icon: Send, show: true },
@@ -201,8 +186,11 @@ export function SettingsPage() {
     { id: 'users', label: 'Users', description: 'Roles & bot access', icon: Users, show: true },
     { id: 'vps', label: 'VPS Connection', description: 'Remote SSH/SFTP server', icon: Server, show: true },
     { id: 'vr', label: 'VR headset', description: 'HereSphere & DeoVR library feed', icon: Glasses, show: true },
+    { id: 'media-servers', label: 'Media servers', description: 'Refresh Jellyfin & Plex', icon: Tv, show: true },
     { id: 'jobs', label: 'Jobs', description: 'Maintenance & tools', icon: Wrench, show: true },
     { id: 'network', label: 'Network', description: 'Speed test to this device', icon: Gauge, show: true },
+    { id: 'speed', label: 'Speed limits', description: 'Download speed & schedule', icon: Timer, show: true },
+    { id: 'storage', label: 'Storage', description: 'Free space & duplicate files', icon: HardDrive, show: true },
     { id: VISIBILITY_TAB, label: 'Visibility', description: 'Tabs hidden until unlocked', icon: EyeOff, show: true },
   ];
   // Locked and the hidden list not in yet: show no tab at all rather than
@@ -341,6 +329,8 @@ export function SettingsPage() {
           </>
         )}
 
+        {shownTab === 'status' && <StatusSettings tabs={visibleTabs} />}
+
         {shownTab === 'sources' && <SourcesSettings onChange={refreshDownloads} />}
 
         {shownTab === 'folders' && <FolderSettings />}
@@ -399,8 +389,19 @@ export function SettingsPage() {
         {shownTab === 'vps' && <VpsSettings onChange={refreshDownloads} />}
 
         {shownTab === 'network' && <SpeedTestSettings />}
+        {shownTab === 'speed' && <SpeedLimitSettings />}
+        {shownTab === 'storage' && (
+          <div className="space-y-8">
+            <LowDiskSettings />
+            <DuplicateFinder />
+          </div>
+        )}
+
+        {shownTab === 'audio' && <AudioSettings />}
 
         {shownTab === 'vr' && <VrSettings />}
+
+        {shownTab === 'media-servers' && <MediaServersSettings />}
 
         {shownTab === VISIBILITY_TAB && (
           <SettingsVisibility tabs={tabs.filter(t => t.id !== VISIBILITY_TAB)} />
@@ -412,38 +413,10 @@ export function SettingsPage() {
               Maintenance jobs and tools.
             </p>
 
-            {/* yt-dlp Upgrade */}
-            <div className="bg-slate-700/30 rounded-lg p-4 mb-4">
-              <div className="flex items-center justify-between mb-2">
-                <div>
-                  <h3 className="text-white font-medium text-sm">yt-dlp</h3>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    {ytdlpVersion ? `Current version: ${ytdlpVersion}` : 'Checking version...'}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                onClick={handleYtdlpUpgrade}
-                disabled={ytdlpUpgrading}
-                className="w-full bg-cyan-600 hover:bg-cyan-700 text-white font-medium py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 mt-3"
-              >
-                {ytdlpUpgrading ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Upgrading...
-                  </>
-                ) : (
-                  'Upgrade yt-dlp'
-                )}
-              </button>
-
-              <JobSchedule
-                jobId="ytdlp_upgrade"
-                schedule={schedulesQuery.data?.schedules.ytdlp_upgrade}
-                tz={schedulesQuery.data?.tz ?? null}
-              />
-            </div>
+            <YtdlpUpdateCard
+              schedule={schedulesQuery.data?.schedules.ytdlp_upgrade}
+              tz={schedulesQuery.data?.tz ?? null}
+            />
 
             {/* Sync Thumbnails */}
             <div className="bg-slate-700/30 rounded-lg p-4 mb-4">
@@ -451,7 +424,7 @@ export function SettingsPage() {
                 <div>
                   <h3 className="text-white font-medium text-sm">Sync Thumbnails</h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Generate missing thumbnails, clean up orphans, and fix DB counts.
+                    Generate missing thumbnails, clean up orphans, fix DB counts, and clear the player's seek previews.
                   </p>
                 </div>
               </div>
@@ -519,7 +492,13 @@ export function SettingsPage() {
                     {(syncResult.explorer_migrated ?? 0) > 0 && (
                       <div className="text-slate-400">Explorer thumbs carried over: {syncResult.explorer_migrated}</div>
                     )}
-                    {syncResult.generated === 0 && syncResult.orphan_deleted === 0 && syncResult.db_count_fixed === 0 && syncResult.meta_extracted === 0 && syncResult.failed === 0 && syncResult.explorer_pruned === 0 && (
+                    {(syncResult.seek_previews_deleted ?? 0) > 0 && (
+                      <div className="text-amber-400">
+                        Seek previews cleared: {syncResult.seek_previews_deleted}
+                        {` (${formatBytes(syncResult.seek_previews_freed ?? 0)})`}
+                      </div>
+                    )}
+                    {syncResult.generated === 0 && !syncResult.seek_previews_deleted && syncResult.orphan_deleted === 0 && syncResult.db_count_fixed === 0 && syncResult.meta_extracted === 0 && syncResult.failed === 0 && syncResult.explorer_pruned === 0 && (
                       <div className="col-span-2 text-slate-400">Everything is already in sync.</div>
                     )}
                   </div>

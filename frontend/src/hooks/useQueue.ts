@@ -1,8 +1,9 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads,
+  fetchQueue, setQueueLimits, reorderQueue, startQueuedNow, stopAllDownloads, resumeAllDownloads, setStartAt,
 } from '../api';
 import { qk } from '../api/queryKeys';
+import { notify } from '../lib/notify';
 import type { Download, QueueSource, QueueState } from '../types';
 
 /** Which slot a download counts against - mirrors backend/resume.source_of(). */
@@ -29,6 +30,34 @@ export function useQueuePlace(messageId: string | null | undefined) {
   if (!messageId || !data) return null;
   const index = data.waiting.findIndex(d => d.message_id === messageId);
   return index < 0 ? null : index + 1;
+}
+
+/** Why a waiting download is held back by its disk, or null. */
+export function useQueueHold(messageId: string | null | undefined) {
+  const { data } = useQueue();
+  return (messageId && data?.waiting.find(d => d.message_id === messageId)?.hold) || null;
+}
+
+/** When a waiting download is set to start, or null when it is in the line. The
+ *  queue knows best; the record only fills in until it has caught up. */
+export function useQueueStartAt(download: Pick<Download, 'message_id' | 'status' | 'start_at'>) {
+  const { data } = useQueue();
+  if (download.status !== 'waiting') return null;
+  const is = (d: Download) => d.message_id === download.message_id;
+  if (data?.waiting.some(is)) return null;
+  return data?.scheduled?.find(is)?.start_at ?? download.start_at ?? null;
+}
+
+export function useSetStartAt() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ messageId, startAt }: { messageId: string; startAt: string | null }) => setStartAt(messageId, startAt),
+    onSuccess: (state) => qc.setQueryData(qk.queue(), state),
+    onError: (e) => {
+      notify({ type: 'error', title: "Couldn't change the start time", message: e.message });
+      qc.invalidateQueries({ queryKey: qk.queue() }); // most likely it has just started
+    },
+  });
 }
 
 export function useSetQueueLimits() {
@@ -76,6 +105,8 @@ export function useStartQueuedNow() {
       qc.setQueryData(qk.queue(), state);
       qc.invalidateQueries({ queryKey: ['downloads'] });
     },
+    // It passes the limits, not the disk guard - say which it was
+    onError: (e) => notify({ type: 'error', title: "Can't start it now", message: e.message, duration: 7000 }),
   });
 }
 

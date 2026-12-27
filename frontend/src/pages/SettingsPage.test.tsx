@@ -9,7 +9,7 @@ import { SettingsPage } from './SettingsPage';
 
 vi.mock('../api', async (orig) => ({
   ...(await orig<typeof api>()),
-  fetchCookies: vi.fn(), saveCookies: vi.fn(), getYtdlpVersion: vi.fn(), upgradeYtdlp: vi.fn(), syncThumbnails: vi.fn(),
+  fetchCookies: vi.fn(), saveCookies: vi.fn(), getYtdlpVersion: vi.fn(), fetchYtdlpUpdate: vi.fn(), syncThumbnails: vi.fn(),
   checkFiles: vi.fn(), fetchJobSchedules: vi.fn(), updatePassword: vi.fn(), clearToken: vi.fn(),
   fetchHiddenSettingsTabs: vi.fn(), saveHiddenSettingsTabs: vi.fn(),
 }));
@@ -29,8 +29,16 @@ vi.mock('../components/QueriesSettings', () => ({ QueriesSettings: () => <div da
 vi.mock('../components/UsersSettings', () => ({ UsersSettings: () => <div data-testid="panel-users" /> }));
 vi.mock('../components/RenameRulesSettings', () => ({ RenameRulesSettings: () => <div data-testid="panel-renaming" /> }));
 vi.mock('../components/SpeedTestSettings', () => ({ SpeedTestSettings: () => <div data-testid="panel-network" /> }));
+vi.mock('../components/MediaServersSettings', () => ({ MediaServersSettings: () => <div data-testid="panel-media-servers" /> }));
+vi.mock('../components/SpeedLimitSettings', () => ({ SpeedLimitSettings: () => <div data-testid="panel-speed" /> }));
+vi.mock('../components/StatusSettings', () => ({
+  StatusSettings: ({ tabs }: { tabs: { id: string }[] }) => <div data-testid="panel-status">{tabs.map(t => t.id).join(' ')}</div>,
+}));
+vi.mock('../components/LowDiskSettings', () => ({ LowDiskSettings: () => <div data-testid="panel-low-disk" /> }));
 vi.mock('../components/VrSettings', () => ({ VrSettings: () => <div data-testid="panel-vr" /> }));
 vi.mock('../components/FolderSettings', () => ({ FolderSettings: () => <div data-testid="panel-folders" /> }));
+vi.mock('../components/AudioSettings', () => ({ AudioSettings: () => <div data-testid="panel-audio" /> }));
+vi.mock('../components/DuplicateFinder', () => ({ DuplicateFinder: () => <div data-testid="panel-storage" /> }));
 vi.mock('../components/SessionsSettings', () => ({
   SessionsSettings: ({ onSignedOut }: { onSignedOut: () => void }) => <button data-testid="panel-sessions" onClick={onSignedOut}>sign out everywhere</button>,
 }));
@@ -67,6 +75,9 @@ beforeEach(() => {
   vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
   vi.mocked(api.fetchCookies).mockResolvedValue('# cookies');
   vi.mocked(api.getYtdlpVersion).mockResolvedValue({ version: '2026.01.01' });
+  vi.mocked(api.fetchYtdlpUpdate).mockResolvedValue({
+    running: false, phase: null, target: null, waiting_for: 0, last: null, last_update: null, skipped: null,
+  });
   vi.mocked(api.fetchJobSchedules).mockResolvedValue({ tz: 'Europe/Berlin', schedules: {
     ytdlp_upgrade: { enabled: true, time: '04:00', days: [0], last_run: null, last_status: null, last_summary: null, next_run: null },
   } } as unknown as api.JobSchedulesResponse);
@@ -101,17 +112,33 @@ describe('SettingsPage - tab routing', () => {
       expect(screen.getByTestId(testId)).toBeInTheDocument();
       expect(current()).toContain(label);
     };
+    expectTab('Status', 'status', 'panel-status');
     expectTab('Sources', 'sources', 'panel-sources');
     expectTab('Movies & themes', 'folders', 'panel-folders');
+    expectTab('Audio', 'audio', 'panel-audio');
     expectTab('Renaming', 'renaming', 'panel-renaming');
     expectTab('Telegram', 'telegram', 'panel-telegram');
     expectTab('Queries', 'queries', 'panel-queries');
     expectTab('Users', 'users', 'panel-users');
     expectTab('VR headset', 'vr', 'panel-vr');
+    expectTab('Media servers', 'media-servers', 'panel-media-servers');
     expectTab('Network', 'network', 'panel-network');
+    expectTab('Storage', 'storage', 'panel-storage');
+    expect(screen.getByTestId('panel-low-disk')).toBeInTheDocument();
+    expectTab('Speed limits', 'speed', 'panel-speed');
     fireEvent.click(nav().getByRole('button', { name: /^Cookies/ }));
     expect(screen.getByTestId('location')).toHaveTextContent('/settings/cookies');
     expect(await screen.findByRole('button', { name: 'Save Cookies' })).toBeInTheDocument();
+  });
+
+  it('tells the Status panel which tabs it may link to', async () => {
+    layout.showSecured = false;
+    vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps']);
+    renderAt('/settings/status');
+    const panel = await screen.findByTestId('panel-status');
+    expect(panel).toHaveTextContent('telegram');
+    expect(panel).not.toHaveTextContent('vps');
+    expect(panel).not.toHaveTextContent('visibility');
   });
 
   it('hands the Sources panel the shared downloads refresh', () => {
@@ -214,36 +241,13 @@ describe('SettingsPage - jobs', () => {
     expect(screen.getByTestId('job-check_files')).toHaveTextContent('none|Europe/Berlin');
   });
 
-  it('upgrading yt-dlp toasts the version change, "up to date", or the error', async () => {
-    vi.mocked(api.upgradeYtdlp)
-      .mockResolvedValueOnce({ upgraded: true, old_version: '2026.01.01', new_version: '2026.02.01' })
-      .mockResolvedValueOnce({ upgraded: false, new_version: '2026.02.01' })
-      .mockResolvedValueOnce({ error: 'pip failed' })
-      .mockRejectedValueOnce(new Error('x'));
-    const capture = captureToasts();
-    renderAt('/settings/jobs');
-    const button = await screen.findByRole('button', { name: 'Upgrade yt-dlp' });
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.titles()).toContain('yt-dlp upgraded'));
-    expect(capture.toasts.at(-1)?.message).toBe('2026.01.01 → 2026.02.01');
-    expect(await screen.findByText('Current version: 2026.02.01')).toBeInTheDocument();
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('Already up to date (2026.02.01)'));
-    expect(capture.toasts.at(-1)?.title).toBe('yt-dlp');
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('pip failed'));
-    fireEvent.click(button);
-    await waitFor(() => expect(capture.toasts.at(-1)?.message).toBe('Failed to upgrade yt-dlp'));
-    capture.stop();
-  });
-
   it('the thumbnail sync reports its stats inline, or that everything was in sync', async () => {
     const result = (over: Partial<api.SyncThumbnailsResult>): api.SyncThumbnailsResult => ({
       generated: 0, skipped: 0, orphan_deleted: 0, db_count_fixed: 0, meta_extracted: 0, failed: 0, no_duration: 0, not_video: 0,
       explorer_pruned: 0, explorer_kept: 0, explorer_freed: 0, ...over,
     } as api.SyncThumbnailsResult);
     vi.mocked(api.syncThumbnails)
-      .mockResolvedValueOnce(result({ generated: 3, skipped: 10, orphan_deleted: 1, db_count_fixed: 2, meta_extracted: 4, failed: 1, no_duration: 1, not_video: 2, explorer_pruned: 5, explorer_freed: 2 * 1024 ** 2 }))
+      .mockResolvedValueOnce(result({ generated: 3, skipped: 10, orphan_deleted: 1, db_count_fixed: 2, meta_extracted: 4, failed: 1, no_duration: 1, not_video: 2, explorer_pruned: 5, explorer_freed: 2 * 1024 ** 2, seek_previews_deleted: 24, seek_previews_freed: 3 * 1024 ** 2 }))
       .mockResolvedValueOnce(result({ skipped: 10 }))
       .mockRejectedValueOnce(new Error('x'));
     const capture = captureToasts();
@@ -262,6 +266,7 @@ describe('SettingsPage - jobs', () => {
     expect(screen.getByText('No duration: 1')).toBeInTheDocument();
     expect(screen.getByText('Not video: 2')).toBeInTheDocument();
     expect(screen.getByText('Explorer thumbs pruned: 5 (2.00 MB)')).toBeInTheDocument();
+    expect(screen.getByText('Seek previews cleared: 24 (3.00 MB)')).toBeInTheDocument();
     fireEvent.click(run);
     expect(await screen.findByText('Everything is already in sync.')).toBeInTheDocument();
     fireEvent.click(run);
@@ -309,8 +314,8 @@ describe('SettingsPage - hidden tabs', () => {
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(['vps', 'password']);
     renderAt('/settings/vps');
     expect(screen.queryByTestId('panel-vps')).toBeNull();
-    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/sources'));
-    expect(await screen.findByTestId('panel-sources')).toBeInTheDocument();   // one render after the URL
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent('/settings/status'));
+    expect(await screen.findByTestId('panel-status')).toBeInTheDocument();   // one render after the URL
     expect(screen.queryByTestId('panel-vps')).toBeNull();
   });
 
@@ -329,7 +334,7 @@ describe('SettingsPage - hidden tabs', () => {
     expect(current()).toContain('Visibility');
     expect(nav().getAllByRole('button').some(b => b.textContent?.includes('VPS Connection'))).toBe(true);
     const switches = await screen.findAllByRole('switch');
-    expect(switches).toHaveLength(12);
+    expect(switches).toHaveLength(17);
     expect(screen.getByRole('switch', { name: 'Hide VPS Connection unless unlocked' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('switch', { name: /Visibility/ })).toBeNull();
   });
@@ -337,7 +342,7 @@ describe('SettingsPage - hidden tabs', () => {
   it('says so when every tab is hidden', async () => {
     layout.showSecured = false;
     vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue(
-      ['password', 'sources', 'folders', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'jobs', 'network']);
+      ['password', 'status', 'sources', 'folders', 'audio', 'renaming', 'cookies', 'telegram', 'queries', 'users', 'vps', 'vr', 'media-servers', 'jobs', 'network', 'speed', 'storage']);
     renderAt('/settings');
     expect(await screen.findByText('No settings to show.')).toBeInTheDocument();
   });

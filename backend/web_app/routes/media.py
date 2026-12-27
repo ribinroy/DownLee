@@ -18,10 +18,14 @@ from backend.web_app.torrent import (
     transmission_rpc, normalize_transmission_url,
 )
 from backend.web_app.vps import load_vps_credentials, annotate_vps_folders, open_vps_sftp
-from backend.web_app.helpers import candidate_file_paths, range_response, subtitle_response
+from backend.web_app.helpers import (
+    candidate_file_paths, range_response, subtitle_response,
+    seek_previews_response, seek_preview_image_response,
+)
 from backend.jobs import JOBS, read_schedules, save_schedule, next_run, run_job
 from backend import subtitles
-from backend import media_info
+from backend import media_info, ytdlp_update
+from backend.ytdlp_gate import gate
 
 
 class MediaRoutesMixin:
@@ -146,6 +150,26 @@ class MediaRoutesMixin:
                 return jsonify({"error": "Video not available"}), 404
             return subtitle_response(path, request.args.get("track"))
 
+        @self.app.route("/api/video/seek-previews/<int:download_id>", methods=["POST"])
+        @token_required
+        def video_seek_previews(download_id):
+            """Body: {at?} - polled by an open player; makes the pictures the
+            seek bar shows, nearest `at` (seconds) first."""
+            path = _finished_file(download_id)
+            if not path:
+                return jsonify({"error": "Video not available"}), 404
+            data = request.get_json(silent=True) or {}
+            return seek_previews_response(path, data.get("at"))
+
+        @self.app.route("/api/video/seek-preview/<int:download_id>", methods=["GET"])
+        @media_token_required
+        def video_seek_preview(download_id):
+            """One of those pictures (?n=)."""
+            path = _finished_file(download_id)
+            if not path:
+                return jsonify({"error": "Video not available"}), 404
+            return seek_preview_image_response(path, request.args.get("n"))
+
         # Thumbnail API
         @self.app.route("/api/thumbs/<int:download_id>", methods=["GET"])
         @token_required
@@ -182,10 +206,11 @@ class MediaRoutesMixin:
             """Get current yt-dlp version"""
             import subprocess
             try:
-                result = subprocess.run(
-                    [self.ytdlp_downloader.YTDLP_PATH, '--version'],
-                    capture_output=True, text=True, timeout=10
-                )
+                with gate.use(10):
+                    result = subprocess.run(
+                        [self.ytdlp_downloader.YTDLP_PATH, '--version'],
+                        capture_output=True, text=True, timeout=10
+                    )
                 return jsonify({"version": result.stdout.strip()})
             except Exception as e:
                 return jsonify({"version": None, "error": str(e)})
@@ -193,11 +218,18 @@ class MediaRoutesMixin:
         @self.app.route("/api/jobs/ytdlp-upgrade", methods=["POST"])
         @token_required
         def api_ytdlp_upgrade():
-            """Upgrade yt-dlp in the venv (same body the scheduler runs)."""
-            try:
-                return jsonify(run_job('ytdlp_upgrade'))
-            except Exception as e:
-                return jsonify({"error": str(e)}), 500
+            """Start an update, the way the scheduler does; it can wait hours
+            for a download to end, so the answer is only that it runs. Body:
+            {retry_skipped?} to try a version again that didn't work before."""
+            data = request.get_json(silent=True) or {}
+            started = ytdlp_update.start(retry_skipped=bool(data.get('retry_skipped')))
+            return jsonify({"started": started, **ytdlp_update.status()})
+
+        @self.app.route("/api/jobs/ytdlp-update", methods=["GET"])
+        @token_required
+        def api_ytdlp_update():
+            """What an update is doing now, and how the last ones went."""
+            return jsonify(ytdlp_update.status())
 
         @self.app.route("/api/jobs/sync-thumbnails", methods=["POST"])
         @token_required

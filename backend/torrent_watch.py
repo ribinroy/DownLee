@@ -51,10 +51,11 @@ import logging
 import threading
 import time
 
+from backend import heartbeat
 from backend.config import TORRENT_WATCH_INTERVAL
 from backend.web_app.torrent import (
     CLIENTS, auto_pull_enabled, auto_pull_since, load_torrent_config,
-    read_torrent_settings, stop_on_complete_enabled, torrent_control, torrent_list,
+    read_torrent_settings, stop_on_complete_enabled, torrent_config_tag, torrent_control, torrent_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -88,11 +89,15 @@ class TorrentWatcher(threading.Thread):
         self._seen_incomplete = set()
 
     def run(self):
+        heartbeat.register('torrent_watcher', every=self.interval, stuck_after=600)
         while True:
+            heartbeat.begin('torrent_watcher')
             try:
                 self.tick()
             except Exception as e:  # a watcher that dies silently is worse than a noisy one
                 logger.error(f"Torrent watcher tick failed: {e}")
+                heartbeat.fail('torrent_watcher', e)
+            heartbeat.end('torrent_watcher')
             time.sleep(self.interval)
 
     def tick(self):
@@ -103,13 +108,18 @@ class TorrentWatcher(threading.Thread):
             stop, pull = stop_on_complete_enabled(sub), auto_pull_enabled(sub)
             if not sub.get("url") or not (stop or pull):
                 continue
+            cfg = None
             try:
                 cfg = load_torrent_config(client)
                 torrents = torrent_list(client, config=cfg)
             except Exception as e:
                 # The VPS being unreachable is routine; the next tick retries.
                 logger.debug(f"Torrent watcher could not list {client}: {e}")
+                heartbeat.observe(f'torrent:{client}', e, torrent_config_tag(sub),
+                                  secrets=[(cfg or {}).get('password')])
                 continue
+            # The Status page takes this instead of logging in itself
+            heartbeat.observe(f'torrent:{client}', None, torrent_config_tag(sub))
 
             for t in torrents:
                 seen.add((client, t.get("hash")))

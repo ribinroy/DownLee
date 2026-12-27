@@ -143,7 +143,7 @@ export function TransferFilesModal({ download, onClose }: { download: Download; 
         {data?.source === 'local' && (
           <p className="shrink-0 flex items-start gap-1.5 px-4 py-2 text-xs text-amber-300 border-b border-slate-700/60">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            Couldn't compare with the VPS{data.error ? ` (${data.error})` : ''} - showing only what is on disk here.
+            Couldn't compare with the VPS{data.error ? ` (${data.error_info?.title ?? data.error})` : ''} - showing only what is on disk here.
           </p>
         )}
 

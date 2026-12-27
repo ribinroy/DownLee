@@ -3,7 +3,10 @@ import { screen, fireEvent, waitFor, within, act } from '@testing-library/react'
 import { useLocation } from 'react-router-dom';
 import * as api from '../api';
 import { renderWithClient } from '../test/queryWrapper';
+import { formatStartAt } from '../utils/startAt';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
+import { onAddUrl } from '../lib/addUrl';
+import { startKeys } from '../lib/inputMode';
 import { DownloadItem } from './DownloadItem';
 import type { Download } from '../types';
 
@@ -12,8 +15,9 @@ vi.mock('../api', () => ({
   getVideoStreamUrl: vi.fn((id: number) => `/stream/${id}`),
   getThumbUrl: vi.fn((id: number, name: string) => `/thumbs/${id}/${name}`),
   ensureMediaToken: vi.fn(),
-  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(),
+  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(), setStartAt: vi.fn(),
   stopAllDownloads: vi.fn(), resumeAllDownloads: vi.fn(),
+  fetchHiddenSettingsTabs: vi.fn(), upgradeYtdlp: vi.fn(), fetchYtdlpUpdate: vi.fn(),
 }));
 // Needs locale data registered by main.tsx; the date is not what is under test.
 vi.mock('react-time-ago', () => ({ default: ({ date }: { date: Date }) => <time dateTime={date.toISOString()}>ago</time> }));
@@ -24,6 +28,11 @@ vi.mock('./VideoPlayerModal', () => ({
 vi.mock('./TransferFilesModal', () => ({
   TransferFilesModal: ({ download, onClose }: { download: Download; onClose: () => void }) =>
     <div data-testid="files-modal"><span>files of {download.file}</span><button onClick={onClose}>close-files</button></div>,
+}));
+
+vi.mock('./RenameDownloadModal', () => ({
+  RenameDownloadModal: ({ download, onClose }: { download: Download; onClose: () => void }) =>
+    <div data-testid="rename-modal"><span>rename {download.file}</span><button onClick={onClose}>close-rename</button></div>,
 }));
 
 function LocationProbe() {
@@ -54,9 +63,19 @@ beforeEach(() => {
   vi.mocked(api.getVideoStreamUrl).mockImplementation((id: number) => `/stream/${id}`);
   vi.mocked(api.getThumbUrl).mockImplementation((id: number, name: string) => `/thumbs/${id}/${name}`);
   vi.mocked(api.ensureMediaToken).mockResolvedValue('tok');
+  vi.mocked(api.fetchHiddenSettingsTabs).mockResolvedValue([]);
 });
 
 describe('DownloadItem - progress and status', () => {
+  it('an audio download says it is converting instead of a speed of nothing', () => {
+    renderItem(makeDownload({
+      progress: 99, speed: 0, downloaded_bytes: 100, total_bytes: 100, dest_base: '/mnt/Music', audio: { format: 'mp3', quality: 'best' },
+    }));
+    expect(screen.getAllByText('Converting…').length).toBeGreaterThan(1);   // desktop + mobile
+    expect(screen.queryByText(/Speed:/)).toBeNull();
+    expect(screen.getAllByText('/mnt/Music').length).toBeGreaterThan(0);
+  });
+
   it('a running download shows the percentage, bytes, speed and ETA, no status badge', () => {
     renderItem(makeDownload({ progress: 42.5, downloaded_bytes: 42_500, total_bytes: 100_000, speed: 2048, pending_time: 75 }));
     expect(screen.getAllByText('42.5%').length).toBeGreaterThan(0);
@@ -85,7 +104,39 @@ describe('DownloadItem - progress and status', () => {
     expect(document.querySelector('.progress-shimmer')).toBeNull();
     rerender(<DownloadItem download={makeDownload({ status: 'failed', error: 'Connection reset' })} onRetry={() => {}} onStop={() => {}} onPause={() => {}} onResume={() => {}} onDelete={() => {}} />);
     expect(screen.getAllByText('failed')).toHaveLength(2);
-    expect(screen.getAllByText('Connection reset').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('Connection reset')).toHaveLength(1);
+  });
+
+  it('a known failure is put plainly, with the button that fixes it', () => {
+    const h = renderItem(makeDownload({
+      status: 'failed', error: 'HTTP Error 503', url: 'https://x/v',
+      error_info: { code: 'http_5xx', title: 'The site is having problems', hint: 'Retry in a while.', action: { kind: 'retry', label: 'Retry' } },
+    }));
+    expect(screen.getByText('The site is having problems')).toBeInTheDocument();
+    expect(screen.queryByText('HTTP Error 503')).toBeNull();
+    fireEvent.click(screen.getByText('Retry', { selector: 'button' }));
+    expect(h.onRetry).toHaveBeenCalledWith(1);
+  });
+
+  it('"another quality" opens the add dialog with the link', () => {
+    const opened = vi.fn();
+    const off = onAddUrl(opened);
+    renderItem(makeDownload({
+      status: 'failed', error: 'x', url: 'https://x/v',
+      error_info: { code: 'format_gone', title: 'Gone', hint: 'Pick.', action: { kind: 'quality', label: 'Choose another quality' } },
+    }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose another quality' }));
+    expect(opened).toHaveBeenCalledWith('https://x/v');
+    off();
+  });
+
+  it('a finished download says nothing about its earlier attempts, a running one only notes it', () => {
+    const error_info = { code: 'tg_flood', title: 'Telegram asked us to slow down', hint: 'Wait.', action: null };
+    const { unmount } = renderItem(makeDownload({ status: 'done', error: 'Attempt 1/6 failed: x', error_info }));
+    expect(screen.queryByText(/slow down/)).toBeNull();
+    unmount();
+    renderItem(makeDownload({ error: 'Attempt 1/6 failed: x', error_info }));
+    expect(screen.getByText('An earlier attempt failed: Telegram asked us to slow down')).toBeInTheDocument();
   });
 
   it('a waiting download reads its place in the queue', async () => {
@@ -95,6 +146,19 @@ describe('DownloadItem - progress and status', () => {
     renderItem(makeDownload({ status: 'waiting', progress: 0 }));
     expect(screen.getAllByText('Waiting')).toHaveLength(2);
     expect(await screen.findAllByText('Waiting · #2')).toHaveLength(2);
+  });
+});
+
+describe('DownloadItem - scheduled', () => {
+  it('says when it starts, and the time can be changed from the row', async () => {
+    const at = new Date(Date.now() + 30 * 60_000);
+    vi.mocked(api.fetchQueue).mockResolvedValue(makeQueueState({
+      scheduled: [makeDownload({ message_id: 'm1', status: 'waiting', start_at: at.toISOString() })],
+    }));
+    renderItem(makeDownload({ status: 'waiting', progress: 0 }));
+    expect(await screen.findAllByText(`Starts ${formatStartAt(at.toISOString())}`)).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Change start time' })[0]);
+    expect(screen.getByRole('dialog', { name: 'Start at' })).toBeInTheDocument();
   });
 });
 
@@ -373,13 +437,37 @@ describe('DownloadItem - thumbnails', () => {
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(imgs[1]).toHaveClass('opacity-100');
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    fireEvent.keyDown(window, { key: 'ArrowUp' });
+    fireEvent.keyDown(window, { key: 'ArrowUp' });   // the list's key, not the preview's
+    expect(imgs[0]).toHaveClass('opacity-100');
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(imgs[2]).toHaveClass('opacity-100');
     act(() => { vi.advanceTimersByTime(3000); });   // carousel wraps
     expect(imgs[0]).toHaveClass('opacity-100');
     fireEvent.mouseLeave(item);
     act(() => { vi.advanceTimersByTime(100); });
     expect(previewImgs()).toHaveLength(0);
+  });
+
+  it('moving through the list by key closes it, and it waits for the mouse to really move', () => {
+    const { container } = renderItem(makeDownload({ id: 4, thumb_count: 2 }));
+    const item = container.firstElementChild as HTMLElement;
+    const move = (movementX: number) => {
+      const e = new MouseEvent('pointermove', { bubbles: true });
+      Object.defineProperties(e, { movementX: { value: movementX }, movementY: { value: 0 } });
+      act(() => { window.dispatchEvent(e); });
+      fireEvent.mouseMove(item);
+      act(() => { vi.advanceTimersByTime(500); });
+    };
+    fireEvent.mouseEnter(item);
+    act(() => { vi.advanceTimersByTime(500); });
+    expect(previewImgs()).toHaveLength(2);
+    startKeys();
+    fireEvent.keyDown(window, { key: 'j' });
+    expect(previewImgs()).toHaveLength(0);
+    move(0);   // the page scrolled under it
+    expect(previewImgs()).toHaveLength(0);
+    move(3);
+    expect(previewImgs()).toHaveLength(2);
   });
 
   it('leaving and coming back before the hide delay keeps it open; a click closes it', () => {
@@ -427,5 +515,34 @@ describe('DownloadItem - thumbnails', () => {
     fireEvent.mouseEnter(container.firstElementChild as HTMLElement);
     act(() => { vi.advanceTimersByTime(1000); });
     expect(previewImgs()).toHaveLength(0);
+  });
+});
+
+describe('DownloadItem - low-disk protection', () => {
+  it('a waiting download held by its disk shows the reason', async () => {
+    const row = makeDownload({ status: 'waiting', message_id: 'w1' });
+    vi.mocked(api.fetchQueue).mockResolvedValue(makeQueueState({
+      waiting: [{ ...row, hold: { kind: 'size', disk: '/mnt/a', message: 'Not enough room on /mnt/a' } }],
+    }));
+    renderItem(row);
+    expect(await screen.findByText('Not enough room on /mnt/a')).toBeInTheDocument();
+  });
+});
+
+describe('DownloadItem - rename', () => {
+  it('is offered on a finished download, on desktop and on a phone', () => {
+    renderItem(makeDownload({ status: 'done', file: 'a.mkv' }));
+    fireEvent.click(tipButton('Rename'));
+    expect(screen.getByTestId('rename-modal')).toHaveTextContent('rename a.mkv');
+    fireEvent.click(screen.getByText('close-rename'));
+    expect(screen.queryByTestId('rename-modal')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Rename'));
+    expect(screen.getByTestId('rename-modal')).toBeInTheDocument();
+  });
+
+  it.each(['downloading', 'waiting', 'paused', 'stopped', 'failed'] as const)('is not offered while %s', status => {
+    renderItem(makeDownload({ status }));
+    expect(screen.queryByLabelText('Rename')).toBeNull();
+    expect(screen.queryByText('Rename', { selector: 'div' })).toBeNull();
   });
 });

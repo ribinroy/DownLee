@@ -119,11 +119,11 @@ function renderPlayer(over: Props = {}) {
   return { ...view, video, props };
 }
 
-let ctx: { clearRect: ReturnType<typeof vi.fn>; strokeText: ReturnType<typeof vi.fn>; fillText: ReturnType<typeof vi.fn>; font: string; lineWidth: number };
+let ctx: { clearRect: ReturnType<typeof vi.fn>; strokeText: ReturnType<typeof vi.fn>; fillText: ReturnType<typeof vi.fn>; measureText: ReturnType<typeof vi.fn>; font: string; lineWidth: number };
 
 beforeEach(() => {
   made.renderers.length = 0; made.scenes.length = 0; made.controls.length = 0; made.videoTextures.length = 0; made.canvasTextures.length = 0;
-  ctx = { clearRect: vi.fn(), strokeText: vi.fn(), fillText: vi.fn(), font: '', lineWidth: 0 };
+  ctx = { clearRect: vi.fn(), strokeText: vi.fn(), fillText: vi.fn(), measureText: vi.fn(() => ({ width: 500 })), font: '', lineWidth: 0 };
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as never);
 });
 afterEach(() => {
@@ -312,6 +312,33 @@ describe('VRVideoPlayer - subtitles on a plane', () => {
     expect(ys[1] - ys[0]).toBeCloseTo(50);     // 40px * 1.25
   });
 
+  it('a line wider than the canvas is drawn smaller rather than cut off', () => {
+    ctx.measureText.mockReturnValue({ width: 1968 });     // twice the room there is
+    const { rerender, props } = renderPlayer();
+    rerender(<VRVideoPlayer {...props} subtitle="A very wide line" />);
+    expect(ctx.font).toContain('26px');
+  });
+
+  it('shrinks to a portrait phone and lifts off the controls in a short view', () => {
+    const size = (w: number, h: number) => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(w);
+      vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(h);
+    };
+    size(360, 740);
+    const { rerender, props, unmount } = renderPlayer({ raiseSubtitle: true });
+    // 2 * 20 * tan(37.5°) * 360/740 = 14.9 units across, for an 18.6 plane
+    expect(subPlane().scale.x).toBeCloseTo(0.77, 2);
+    expect(subPlane().position.y).toBe(-6.5);
+    rerender(<VRVideoPlayer {...props} raiseSubtitle={false} />);
+    unmount();
+    size(740, 360);
+    const wide = renderPlayer({ raiseSubtitle: true });
+    expect(subPlane().scale.x).toBe(1);
+    expect(subPlane().position.y).toBe(-5.3);
+    wide.rerender(<VRVideoPlayer {...wide.props} raiseSubtitle={false} />);
+    expect(subPlane().position.y).toBe(-6.5);
+  });
+
   it('survives a canvas without a 2d context', () => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
     const { rerender, props } = renderPlayer();
@@ -320,137 +347,54 @@ describe('VRVideoPlayer - subtitles on a plane', () => {
   });
 });
 
-describe('VRVideoPlayer - overlay controls', () => {
-  it('mirrors play/pause, the clock and the seek bar of the shared element', () => {
-    const { video } = renderPlayer();
-    expect(screen.getByTitle('Play (space)')).toBeInTheDocument();
-    expect(screen.getByText('0:00 / 2:05')).toBeInTheDocument();
-    const seek = screen.getByLabelText('Seek') as HTMLInputElement;
-    expect(seek.max).toBe('125');
-
-    fireEvent.click(screen.getByTitle('Play (space)'));
-    expect(video.play).toHaveBeenCalledTimes(1);
-    Object.defineProperty(video, 'paused', { configurable: true, value: false });
-    fireEvent(video, new Event('play'));
-    expect(screen.getByTitle('Pause (space)')).toBeInTheDocument();
-    fireEvent.click(screen.getByTitle('Pause (space)'));
-    expect(video.pause).toHaveBeenCalledTimes(1);
-    fireEvent(video, new Event('pause'));
-    expect(screen.getByTitle('Play (space)')).toBeInTheDocument();
-
-    video.currentTime = 65;
-    fireEvent(video, new Event('timeupdate'));
-    expect(screen.getByText('1:05 / 2:05')).toBeInTheDocument();
-    expect(seek.value).toBe('65');
-    fireEvent.change(seek, { target: { value: '30' } });
-    expect(video.currentTime).toBe(30);
-  });
-
-  it('starts in the playing state when the element already plays, and shows hours when there are any', () => {
-    const video = makeVideo(3661);
-    Object.defineProperty(video, 'paused', { configurable: true, value: false });
-    video.currentTime = 3600;
-    renderPlayer({ video });
-    expect(screen.getByTitle('Pause (space)')).toBeInTheDocument();
-    expect(screen.getByText('1:00:00 / 1:01:01')).toBeInTheDocument();
-  });
-
-  it('a duration that arrives later updates the clock and the bar', () => {
-    const video = makeVideo(NaN);
-    renderPlayer({ video });
-    expect(screen.getByText('0:00 / 0:00')).toBeInTheDocument();
-    expect((screen.getByLabelText('Seek') as HTMLInputElement).max).toBe('0');
-    Object.defineProperty(video, 'duration', { configurable: true, get: () => 90 });
-    fireEvent(video, new Event('loadedmetadata'));
-    expect(screen.getByText('0:00 / 1:30')).toBeInTheDocument();
-    Object.defineProperty(video, 'duration', { configurable: true, get: () => 100 });
-    fireEvent(video, new Event('durationchange'));
-    expect(screen.getByText('0:00 / 1:40')).toBeInTheDocument();
-  });
-
+describe('VRVideoPlayer - gestures on the picture', () => {
   it('a double tap in the middle of the picture toggles playback', () => {
     const { video } = renderPlayer();
     const picture = sizedPicture();
     tap(picture, 150, 100);
-    expect(video.play).not.toHaveBeenCalled();   // one tap is nothing
+    expect(video.play).not.toHaveBeenCalled();   // one tap never plays or pauses
     tap(picture, 150, 100);
     expect(video.play).toHaveBeenCalledTimes(1);
   });
 
-  it('space / k toggle, the arrows seek five seconds within the clip, and a form field keeps its keys', () => {
-    const { video } = renderPlayer();
-    video.currentTime = 3;
-    fireEvent.keyDown(window, { key: 'ArrowLeft' });
-    expect(video.currentTime).toBe(0);
-    fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(video.currentTime).toBe(5);
-    video.currentTime = 123;
-    fireEvent.keyDown(window, { key: 'ArrowRight' });
-    expect(video.currentTime).toBe(125);
-    fireEvent.keyDown(window, { key: ' ' });
-    expect(video.play).toHaveBeenCalledTimes(1);
-    fireEvent.keyDown(window, { key: 'k' });
-    expect(video.play).toHaveBeenCalledTimes(2);
-    fireEvent.keyDown(screen.getByLabelText('Seek'), { key: ' ' });
-    expect(video.play).toHaveBeenCalledTimes(2);
+  describe('a single tap', () => {
+    const touch = (el: Element, x: number, y: number, pointerType = 'touch', toX = x) => {
+      fireEvent.pointerDown(el, { pointerId: 1, pointerType, clientX: x, clientY: y });
+      if (toX !== x) fireEvent.pointerMove(el, { pointerId: 1, pointerType, clientX: toX, clientY: y });
+      fireEvent.pointerUp(el, { pointerId: 1, pointerType, clientX: toX, clientY: y });
+    };
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    it('by touch is reported once no second tap follows', () => {
+      const onTap = vi.fn();
+      const { video } = renderPlayer({ onTap });
+      const picture = sizedPicture();
+      touch(picture, 150, 100);
+      expect(onTap).not.toHaveBeenCalled();
+      act(() => { vi.advanceTimersByTime(300); });
+      expect(onTap).toHaveBeenCalledTimes(1);
+      touch(picture, 280, 100); touch(picture, 280, 100);     // a double tap seeks instead
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(onTap).toHaveBeenCalledTimes(1);
+      expect(video.currentTime).toBe(5);
+    });
+
+    it('is not a mouse click, a drag round the sphere, or a tap the player closed on', () => {
+      const onTap = vi.fn();
+      const { unmount } = renderPlayer({ onTap });
+      const picture = sizedPicture();
+      touch(picture, 150, 100, 'mouse');
+      act(() => { vi.advanceTimersByTime(1000); });
+      touch(picture, 150, 100, 'touch', 220);
+      act(() => { vi.advanceTimersByTime(1000); });
+      touch(picture, 150, 100);
+      unmount();
+      act(() => { vi.advanceTimersByTime(1000); });
+      expect(onTap).not.toHaveBeenCalled();
+    });
   });
 
-  it('mute, the volume slider and M follow and drive the element', () => {
-    const { video } = renderPlayer();
-    expect(screen.getByTitle('Mute (M)')).toBeInTheDocument();
-    const slider = screen.getByLabelText('Volume') as HTMLInputElement;
-    expect(slider.value).toBe('1');
-    fireEvent.click(screen.getByLabelText('Mute'));
-    expect(video.muted).toBe(true);
-    fireEvent(video, new Event('volumechange'));
-    expect(screen.getByTitle('Unmute (M)')).toBeInTheDocument();
-    expect(slider.value).toBe('0');
-    // Dragging the slider up unmutes
-    fireEvent.change(slider, { target: { value: '0.3' } });
-    expect(video.volume).toBeCloseTo(0.3);
-    expect(video.muted).toBe(false);
-    fireEvent(video, new Event('volumechange'));
-    expect(slider.value).toBe('0.3');
-    expect(screen.getByTitle('Mute (M)').querySelector('svg')).toHaveClass('lucide-volume-1');
-    fireEvent.keyDown(window, { key: 'm' });
-    expect(video.muted).toBe(true);
-    fireEvent.keyDown(window, { key: 'M' });
-    expect(video.muted).toBe(false);
-    fireEvent.change(slider, { target: { value: '0' } });
-    fireEvent(video, new Event('volumechange'));
-    expect(screen.getByTitle('Unmute (M)').querySelector('svg')).toHaveClass('lucide-volume-x');
-  });
-
-  it('the speed picker sets the rate, and shows an odd rate the element already has', () => {
-    const { video } = renderPlayer();
-    const select = screen.getByLabelText('Playback speed') as HTMLSelectElement;
-    expect(select.value).toBe('1');
-    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['0.5×', '0.75×', '1×', '1.25×', '1.5×', '2×']);
-    fireEvent.change(select, { target: { value: '1.5' } });
-    expect(video.playbackRate).toBe(1.5);
-    fireEvent(video, new Event('ratechange'));
-    expect(select.value).toBe('1.5');
-    video.playbackRate = 3;
-    fireEvent(video, new Event('ratechange'));
-    expect(select.value).toBe('3');
-    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['0.5×', '0.75×', '1×', '1.25×', '1.5×', '2×', '3×']);
-    fireEvent.keyDown(select, { key: ' ' });
-    expect(video.play).not.toHaveBeenCalled();
-  });
-
-  it('the fullscreen button only mirrors the parent player', () => {
-    const { rerender, props } = renderPlayer();
-    expect(screen.queryByTitle(/ullscreen/)).toBeNull();
-    const onToggleFullscreen = vi.fn();
-    rerender(<VRVideoPlayer {...props} onToggleFullscreen={onToggleFullscreen} />);
-    fireEvent.click(screen.getByTitle('Fullscreen (F)'));
-    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
-    rerender(<VRVideoPlayer {...props} onToggleFullscreen={onToggleFullscreen} fullscreen />);
-    expect(screen.getByTitle('Exit fullscreen (F)')).toBeInTheDocument();
-  });
-});
-
-describe('VRVideoPlayer - gestures on the picture', () => {
   it('a double tap on the right third seeks forward, on the left third back, and says so where it happened', () => {
     const { video } = renderPlayer();
     video.currentTime = 50;
@@ -601,41 +545,49 @@ describe('VRVideoPlayer - gestures on the picture', () => {
 });
 
 describe('VRVideoPlayer - the headset', () => {
-  it('offers no headset button without WebXR, or when immersive VR is not supported', async () => {
-    renderPlayer();
-    expect(screen.queryByTitle('Watch in the headset')).toBeNull();
+  type Xr = { active: boolean; toggle: () => void } | null;
+  const renderXr = () => {
+    const seen: Xr[] = [];
+    return { seen, now: () => seen[seen.length - 1], ...renderPlayer({ onXr: x => { seen.push(x); } }) };
+  };
+  const settle = () => act(async () => { await Promise.resolve(); });
+
+  it('offers no headset without WebXR, or when immersive VR is not supported', async () => {
+    const plain = renderXr();
+    await settle();
+    expect(plain.now()).toBeNull();
     const { xr } = stubXr(false);
-    renderPlayer();
-    await act(async () => { await Promise.resolve(); });
+    const refused = renderXr();
+    await settle();
     expect(xr.isSessionSupported).toHaveBeenCalledWith('immersive-vr');
-    expect(screen.queryByTitle('Watch in the headset')).toBeNull();
+    expect(refused.now()).toBeNull();
   });
 
   it('enters a session on the renderer, starts playback, and leaves it again', async () => {
     const { xr, session, listeners } = stubXr(true);
-    const { video } = renderPlayer();
-    const button = await screen.findByTitle('Watch in the headset');
-    await act(async () => { fireEvent.click(button); });
+    const { video, now } = renderXr();
+    await settle();
+    expect(now()).toMatchObject({ active: false });
+    await act(async () => { now()!.toggle(); });
     expect(xr.requestSession).toHaveBeenCalledWith('immersive-vr', { optionalFeatures: ['local-floor', 'bounded-floor'] });
     expect(renderer().xr.setSession).toHaveBeenCalledWith(session);
     expect(video.play).toHaveBeenCalledTimes(1);
-    expect(screen.getByTitle('Leave the headset')).toHaveClass('text-cyan-400');
-
-    fireEvent.click(screen.getByTitle('Leave the headset'));
+    expect(now()).toMatchObject({ active: true });
+    act(() => { now()!.toggle(); });
     expect(session.end).toHaveBeenCalledTimes(1);
     act(() => { listeners.end(); });
-    expect(screen.getByTitle('Watch in the headset')).toBeInTheDocument();
+    expect(now()).toMatchObject({ active: false });
   });
 
-  it('a refused session is logged and leaves the button as it was', async () => {
+  it('a refused session is logged and changes nothing', async () => {
     const { xr } = stubXr(true);
     xr.requestSession.mockRejectedValue(new Error('No headset'));
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    renderPlayer();
-    const button = await screen.findByTitle('Watch in the headset');
-    await act(async () => { fireEvent.click(button); });
+    const { now } = renderXr();
+    await settle();
+    await act(async () => { now()!.toggle(); });
     expect(error).toHaveBeenCalledWith('Could not start the VR session:', expect.any(Error));
-    expect(screen.getByTitle('Watch in the headset')).toBeInTheDocument();
+    expect(now()).toMatchObject({ active: false });
     expect(renderer().xr.setSession).not.toHaveBeenCalled();
   });
 
@@ -643,9 +595,9 @@ describe('VRVideoPlayer - the headset', () => {
     const { xr } = stubXr(true);
     let resolve!: (v: boolean) => void;
     xr.isSessionSupported.mockReturnValue(new Promise<boolean>(r => { resolve = r; }));
-    const { unmount } = renderPlayer();
+    const { unmount, now } = renderXr();
     unmount();
     await act(async () => { resolve(true); await Promise.resolve(); });
-    expect(screen.queryByTitle('Watch in the headset')).toBeNull();
+    expect(now()).toBeNull();
   });
 });

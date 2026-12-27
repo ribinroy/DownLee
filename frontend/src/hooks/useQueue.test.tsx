@@ -4,8 +4,9 @@ import * as api from '../api';
 import { qk } from '../api/queryKeys';
 import { renderHookWithClient } from '../test/queryWrapper';
 import { makeDownload, makeQueueState, deferred } from '../test/fixtures';
+import { captureToasts } from '../test/toasts';
 import {
-  useQueue, useQueuePlace, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
+  useQueue, useQueueHold, useQueuePlace, useQueueStartAt, useSetQueueLimits, useReorderQueue, useStartQueuedNow,
   useStopAllDownloads, useResumeAllDownloads,
 } from './useQueue';
 import type { QueueState, StopAllResult } from '../types';
@@ -37,6 +38,22 @@ describe('useQueue / useQueuePlace', () => {
     expect(result.current.r1).toBeNull();   // running, not waiting
     expect(result.current.none).toBeNull();
     expect(api.fetchQueue).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useQueueStartAt', () => {
+  const at = '2026-12-28T01:00:00Z';
+  const row = { message_id: 'w1', status: 'waiting' as const, start_at: at };
+  it('is the queue\'s time, and the record\'s only until the queue has it', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state({ waiting: [w2], scheduled: [{ ...w1, start_at: '2026-12-29T01:00:00Z' }] }));
+    const { result } = renderHookWithClient(() => useQueueStartAt(row));
+    expect(result.current).toBe(at);
+    await waitFor(() => expect(result.current).toBe('2026-12-29T01:00:00Z'));
+  });
+  it('is nothing once it is in the line, or no longer waiting', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state());
+    const { result } = renderHookWithClient(() => [useQueueStartAt(row), useQueueStartAt({ ...row, message_id: 'x', status: 'stopped' })]);
+    await waitFor(() => expect(result.current).toEqual([null, null]));
   });
 });
 
@@ -121,6 +138,25 @@ describe('useStartQueuedNow', () => {
     expect(api.startQueuedNow).toHaveBeenCalledWith('w1');
     expect(client.getQueryData(qk.queue())).toEqual(answer);
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['downloads'] });
+  });
+});
+
+describe('a download its disk has no room for', () => {
+  const hold = { kind: 'low' as const, disk: '/mnt/a', message: 'Low disk space on /mnt/a' };
+
+  it('carries the reason; the others have none', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(state({ waiting: [{ ...w1, hold }, w2] }));
+    const { result } = renderHookWithClient(() => [useQueueHold('w1'), useQueueHold('w2'), useQueueHold(null)]);
+    await waitFor(() => expect(result.current).toEqual([hold, null, null]));
+  });
+
+  it('a refused "start now" says why', async () => {
+    vi.mocked(api.startQueuedNow).mockRejectedValue(new Error(hold.message));
+    const toasts = captureToasts();
+    const { result } = renderHookWithClient(() => useStartQueuedNow());
+    act(() => { result.current.mutate('w1'); });
+    await waitFor(() => expect(toasts.toasts[0]).toMatchObject({ type: 'error', title: "Can't start it now", message: hold.message }));
+    toasts.stop();
   });
 });
 

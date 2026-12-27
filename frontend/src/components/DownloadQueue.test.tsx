@@ -8,7 +8,7 @@ import { DownloadQueueButton } from './DownloadQueue';
 import type { QueueState } from '../types';
 
 vi.mock('../api', () => ({
-  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(),
+  fetchQueue: vi.fn(), setQueueLimits: vi.fn(), reorderQueue: vi.fn(), startQueuedNow: vi.fn(), setStartAt: vi.fn(),
   stopAllDownloads: vi.fn(), resumeAllDownloads: vi.fn(),
 }));
 
@@ -210,5 +210,66 @@ describe('queue modal - controls', () => {
     await open();
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+});
+
+describe('queue modal - low-disk protection', () => {
+  it('a held row says why it waits', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(busy({
+      waiting: [{ ...w1, hold: { kind: 'low', disk: '/mnt/a', message: 'Low disk space on /mnt/a' } }, w2],
+    }));
+    renderWithClient(<DownloadQueueButton showSecured={false} onStop={() => {}} />);
+    const rows = within(await open()).getAllByRole('listitem');
+    expect(rows[1]).toHaveTextContent('Low disk space on /mnt/a');
+    expect(rows[2]).not.toHaveTextContent('Low disk space');
+  });
+});
+
+describe('scheduled downloads', () => {
+  const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+  const later = makeDownload({ id: 5, message_id: 's1', file: 'later.mkv', status: 'waiting', start_at: soon, total_bytes: 1024 ** 3 });
+  const secret = makeDownload({ id: 6, message_id: 's2', file: 'secret.mkv', status: 'waiting', start_at: soon, hidden: true });
+
+  it('are counted apart from the line, on the button too', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(busy({ scheduled: [later, secret] }));
+    renderWithClient(<DownloadQueueButton showSecured={false} onStop={() => {}} />);
+    const button = await screen.findByRole('button', { name: /1 of 3 downloading · 2 scheduled, next at / });
+    expect(button).toHaveTextContent('1/3');
+    const dialog = await open();
+    expect(within(dialog).getByText('1 downloading · 2 waiting · 2 scheduled')).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('listitem')).toHaveLength(4);
+    expect(within(dialog).queryByRole('button', { name: 'Reorder later.mkv' })).toBeNull();
+    expect(within(dialog).queryByText('secret.mkv')).toBeNull();
+    expect(within(dialog).getByText('1 hidden download also scheduled')).toBeInTheDocument();
+  });
+
+  it('are reachable when nothing else is queued: start now, change, leave', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(makeQueueState({ scheduled: [later], resumable: 1 }));
+    vi.mocked(api.startQueuedNow).mockResolvedValue(makeQueueState({ scheduled: [later] }));
+    const onStop = vi.fn();
+    renderWithClient(<DownloadQueueButton showSecured={false} onStop={onStop} />);
+    const dialog = await open();
+    expect(within(dialog).queryByText('Nothing downloading')).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove later.mkv from the queue' }));
+    expect(onStop).toHaveBeenCalledWith('s1');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start later.mkv now' }));
+    await waitFor(() => expect(api.startQueuedNow).toHaveBeenCalledWith('s1'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Change start time of later.mkv' }));
+    fireEvent.keyDown(screen.getByRole('dialog', { name: 'Start at' }), { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: 'Start at' })).toBeNull();
+    expect(screen.getByRole('dialog', { name: 'Downloads' })).toBeInTheDocument();   // only the top one closed
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stop all' }));
+    expect(within(dialog).getByText('Stop all 1, scheduled too?')).toBeInTheDocument();
+  });
+
+  it('a waiting row can be given a time', async () => {
+    vi.mocked(api.fetchQueue).mockResolvedValue(busy());
+    vi.mocked(api.setStartAt).mockResolvedValue(busy({ waiting: [w2], scheduled: [{ ...w1, start_at: soon }] }));
+    renderWithClient(<DownloadQueueButton showSecured={false} onStop={() => {}} />);
+    const dialog = await open();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Set a start time for first.mkv' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText(/^Starts /)).toBeInTheDocument();
+    expect(vi.mocked(api.setStartAt).mock.calls[0][0]).toBe('w1');
   });
 });

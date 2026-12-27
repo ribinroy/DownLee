@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { memo, useState, useEffect, useMemo, useRef } from 'react';
 import {
   Square,
   Trash2,
@@ -17,22 +17,34 @@ import {
   Image,
   EyeOff,
   FolderOpen,
+  CalendarClock,
   Clock,
   Zap,
   X,
   Files,
+  Pencil,
 } from 'lucide-react';
 import ReactTimeAgo from 'react-time-ago';
 import { useNavigate } from 'react-router-dom';
-import { useQueuePlace, useStartQueuedNow } from '../hooks/useQueue';
+import { useQueueHold, useQueuePlace, useQueueStartAt, useStartQueuedNow } from '../hooks/useQueue';
 import type { Download } from '../types';
 import { ROUTES } from '../routes';
 import { formatBytes, formatTime, formatSpeed } from '../utils/format';
+import { isConverting } from '../utils/audio';
+import { formatStartAt, fullStartAt } from '../utils/startAt';
 import { ConfirmDialog } from './ConfirmDialog';
 import { VideoPlayerModal } from './VideoPlayerModal';
 import { TransferFilesModal } from './TransferFilesModal';
+import { RenameDownloadModal } from './RenameDownloadModal';
+import { StartAtModal } from './StartAtModal';
+import { ErrorNotice } from './ErrorNotice';
+import { openAddUrl } from '../lib/addUrl';
 import { ThemeBadge } from './ThemeBadge';
 import { Tooltip } from './Tooltip';
+import { offeredActions, whyNot } from '../utils/downloadActions';
+import type { RowAction } from '../utils/listKeys';
+import { keysInUse } from '../lib/inputMode';
+import { dismissNotification, notify } from '../lib/notify';
 import { checkVideoFile, getVideoStreamUrl, getThumbUrl, ensureMediaToken } from '../api';
 
 const VIDEO_EXTENSIONS = /\.(mp4|mkv|webm|avi|mov|m4v|flv|wmv)$/i;
@@ -44,6 +56,21 @@ interface DownloadItemProps {
   onPause: (message_id: string) => void;
   onResume: (message_id: string) => void;
   onDelete: (message_id: string, deleteFile?: boolean) => void;
+  /** Secured view unlocked - an error may point at a hidden settings tab. */
+  showSecured?: boolean;
+  /** Highlighted by the keyboard (hooks/useListKeys). */
+  active?: boolean;
+  /** The one row of the list Tab stops at. */
+  tabStop?: boolean;
+  /** Hands the row's actions to the keyboard shortcuts. */
+  register?: (id: number, act: (action: RowAction) => void) => () => void;
+}
+
+// One hint at a time: a key pressed twice says it once
+let lastHint: string | null = null;
+function hint(title: string, message?: string) {
+  if (lastHint) dismissNotification(lastHint);
+  lastHint = notify({ type: 'info', title, message, duration: 2500 });
 }
 
 // Known platform colors (using short names without TLD)
@@ -214,8 +241,10 @@ function getStatusColor(status: Download['status']) {
   }
 }
 
-/** "Waiting · #2" for a queued download, else the status itself. */
-function statusLabel(status: Download['status'], queuePlace: number | null) {
+/** "Waiting · #2" for a queued download, "Starts 02:00" for a scheduled one,
+ *  else the status itself. */
+function statusLabel(status: Download['status'], queuePlace: number | null, startAt: string | null) {
+  if (startAt) return `Starts ${formatStartAt(startAt)}`;
   if (status === 'waiting') return queuePlace ? `Waiting · #${queuePlace}` : 'Waiting';
   return status;
 }
@@ -230,11 +259,15 @@ function parseAuthor(author: string | null): { displayName: string; tooltip: str
   return { displayName: author, tooltip: author };
 }
 
-export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onDelete }: DownloadItemProps) {
+// Memoized: moving the highlight re-renders two rows, not all of them
+export const DownloadItem = memo(function DownloadItem({
+  download, onRetry, onStop, onPause, onResume, onDelete, showSecured = false, active = false, tabStop = false, register,
+}: DownloadItemProps) {
   const [confirmAction, setConfirmAction] = useState<'stop' | 'delete' | null>(null);
   // A VPS folder pull (multi-file torrent): its files open in a modal
   const multiFile = download.downloaded_from === 'vps' && (download.file_count ?? 0) > 1;
   const [filesOpen, setFilesOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [videoPlayerOpen, setVideoPlayerOpen] = useState(false);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [checkingVideo, setCheckingVideo] = useState(false);
@@ -248,13 +281,17 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   const itemRef = useRef<HTMLDivElement>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const progressPercent = download.progress || 0;
+  const converting = isConverting(download);
   // Whether the in-progress byte/percent bar is shown (drives where the label chip goes)
   const showProgressBar = (download.status === 'downloading' || download.status === 'paused' || download.status === 'stopped') && progressPercent > 0;
 
   const isTelegram = download.downloaded_from === 'telegram';
-  const isVps = download.downloaded_from === 'vps';
+  const offered = offeredActions(download);
   const navigate = useNavigate();
   const queuePlace = useQueuePlace(download.status === 'waiting' ? download.message_id : null);
+  const hold = useQueueHold(download.status === 'waiting' ? download.message_id : null);
+  const startAt = useQueueStartAt(download);
+  const [startAtOpen, setStartAtOpen] = useState(false);
   const startNowMut = useStartQueuedNow();
 
   // Icon/tooltip only - what the button actually does is decided by the server's
@@ -281,14 +318,14 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     return () => clearInterval(interval);
   }, [showThumbs, thumbUrls.length]);
 
-  // Arrow key navigation for thumbnail tooltip
+  // Left/right step through the preview; up/down belong to the list
   useEffect(() => {
     if (!showThumbs || thumbUrls.length <= 1) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      if (e.key === 'ArrowRight') {
         e.preventDefault();
         setThumbIndex(prev => (prev + 1) % thumbUrls.length);
-      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         setThumbIndex(prev => (prev - 1 + thumbUrls.length) % thumbUrls.length);
       }
@@ -296,6 +333,20 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [showThumbs, thumbUrls.length]);
+
+  // While keys move through the list no preview opens, and an open one goes
+  // away. This remembers that the mouse rests here, for when it moves again.
+  const mouseRests = useRef(false);
+  useEffect(() => {
+    if (!showThumbs) return;
+    const onKey = () => {
+      if (!keysInUse()) return;
+      mouseRests.current = true;
+      setShowThumbs(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showThumbs]);
 
   // Cleanup timers on unmount
   useEffect(() => {
@@ -335,14 +386,22 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     setShowThumbs(false);
   };
 
+  const handleMouseMove = () => {
+    if (!mouseRests.current || keysInUse()) return;
+    mouseRests.current = false;
+    handleMouseEnter();
+  };
+
   const handleMouseEnter = () => {
     if (thumbUrls.length === 0) return;
+    if (keysInUse()) { mouseRests.current = true; return; }
     // Cancel any pending hide
     if (leaveTimerRef.current) {
       clearTimeout(leaveTimerRef.current);
       leaveTimerRef.current = null;
     }
     hoverTimerRef.current = setTimeout(() => {
+      if (keysInUse()) { mouseRests.current = true; return; }
       if (itemRef.current) {
         const rect = itemRef.current.getBoundingClientRect();
         const tooltipWidth = Math.min(600, window.innerWidth * 0.9);
@@ -355,6 +414,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   };
 
   const handleMouseLeave = () => {
+    mouseRests.current = false;
     if (hoverTimerRef.current) {
       clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
@@ -380,20 +440,31 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
     setConfirmAction(null);
   };
 
+  const restart = () => {
+    if (offered.restart === 'retry') onRetry(download.id);
+    else if (download.message_id) onResume(download.message_id);
+  };
+
+  const stop = () => {
+    if (offered.stop === 'confirm') setConfirmAction('stop');
+    else if (download.message_id) onStop(download.message_id);
+  };
+
   // Play a video inline; hand anything else (a folder pull, a non-video file)
-  // to the file explorer, which can actually show it.
-  const handleViewClick = async () => {
+  // to the file explorer, which can actually show it. `folder` shows a video
+  // there too. True when the file is there.
+  const openFile = async (how: 'play' | 'folder') => {
     setCheckingVideo(true);
     try {
       const result = await checkVideoFile(download.id);
       if (!result.exists) {
         setLocalFileDeleted(true);
-        return;
+        return false;
       }
       setLocalFileDeleted(false);
       if (result.kind === 'dir' && result.path) {
         navigate(`${ROUTES.FILES}?path=${encodeURIComponent(result.path)}`);
-      } else if (result.kind === 'file' && result.parent) {
+      } else if ((result.kind === 'file' || how === 'folder') && result.parent) {
         navigate(`${ROUTES.FILES}?path=${encodeURIComponent(result.parent)}`
           + `&select=${encodeURIComponent(result.path || '')}`);
       } else {
@@ -401,25 +472,51 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
         setVideoUrl(getVideoStreamUrl(download.id));
         setVideoPlayerOpen(true);
       }
-    } catch (err) {
-      console.error('Failed to check download file:', err);
+      return true;
     } finally {
       setCheckingVideo(false);
     }
   };
+  const handleViewClick = () => {
+    openFile('play').catch(err => console.error('Failed to check download file:', err));
+  };
+
+  // A shortcut on this row: what its button does, or a word on why there is none
+  const act = (action: RowAction) => {
+    const refused = whyNot(download, action);
+    if (refused) { hint(refused.title, refused.message); return; }
+    switch (action) {
+      case 'play':
+      case 'folder':
+        if (checkingVideo) return;
+        // The button turns grey; somebody at the keyboard is told
+        openFile(action).then(
+          found => { if (!found) hint('File not found', 'It is no longer where it was downloaded to'); },
+          err => notify({ type: 'error', title: "Couldn't check the file", message: (err as Error).message }),
+        );
+        return;
+      case 'rename': setRenameOpen(true); return;
+      case 'retry': restart(); return;
+      case 'stop': stop(); return;
+      case 'delete': setConfirmAction('delete'); return;
+    }
+  };
+  useEffect(() => register?.(download.id, act));
 
   // Destination folder + hidden chip, reused wherever the size/bytes are shown
-  const labelChip = (download.dest_folder || download.hidden) ? (
+  // (an audio download that just arrived over the socket has only `dest_base`)
+  const destFolder = download.dest_folder || (download.audio ? download.dest_base : null);
+  const labelChip = (destFolder || download.hidden) ? (
     <span className="flex items-center gap-1.5 min-w-0 max-w-full">
       {download.hidden && (
         <span className="flex items-center gap-1 text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded px-1.5 py-0.5 shrink-0" title="Hidden from the default view">
           <EyeOff className="w-3 h-3" />
         </span>
       )}
-      {download.dest_folder && (
-        <span className="flex items-center gap-1 text-xs min-w-0" title={download.dest_folder}>
+      {destFolder && (
+        <span className="flex items-center gap-1 text-xs min-w-0" title={destFolder}>
           <FolderOpen className="w-3 h-3 shrink-0" />
-          <span className="truncate">{download.dest_folder}</span>
+          <span className="truncate">{destFolder}</span>
         </span>
       )}
     </span>
@@ -428,8 +525,15 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
   return (
     <div
       ref={itemRef}
-      className="relative rounded-xl p-3 sm:p-4 border border-slate-700/50 transition-all overflow-visible"
+      role="listitem"
+      aria-label={`${download.file}, ${statusLabel(download.status, queuePlace, startAt)}`}
+      aria-current={active || undefined}
+      data-download-id={download.id}
+      tabIndex={active || tabStop ? 0 : undefined}
+      className={`relative rounded-xl p-3 sm:p-4 border border-slate-700/50 overflow-visible ${
+        active ? 'outline-2 outline-offset-2 outline-cyan-400' : 'transition-all outline-none'}`}
       onMouseEnter={handleMouseEnter}
+      onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={closeThumbs}
     >
@@ -481,7 +585,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       {/* Content */}
       <div className="relative z-10">
       {/* Mobile layout: stacked */}
-      <div className="flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4">
+      <div className={`flex flex-col sm:flex-row sm:items-start gap-3 sm:gap-4 ${download.error && download.status !== 'done' ? 'sm:flex-wrap' : ''}`}>
         {/* Top row on mobile: Icon + Title + Status */}
         <div className="flex items-start gap-3 sm:contents">
           {/* Source Icon + Resolution */}
@@ -541,18 +645,23 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               </h3>
             </div>
 
+            {/* Waiting for room on its disk (low-disk protection) */}
+            {hold && (
+              <p className="mb-1.5 text-xs text-amber-300 break-words">{hold.message}</p>
+            )}
+
             {/* Mobile: show status badge inline */}
             <div className="flex items-center gap-2 sm:hidden mb-2">
               {download.status !== 'downloading' && (
                 <div className="flex items-center gap-1 px-1.5 py-0.5 bg-slate-700/30 rounded">
-                  {getStatusIcon(download.status)}
-                  <span className={`text-xs capitalize ${getStatusColor(download.status)}`}>
-                    {statusLabel(download.status, queuePlace)}
+                  {startAt ? <CalendarClock className="w-4 h-4 text-violet-300" /> : getStatusIcon(download.status)}
+                  <span className={`text-xs capitalize ${startAt ? 'text-violet-300' : getStatusColor(download.status)}`} title={startAt ? fullStartAt(startAt) : undefined}>
+                    {statusLabel(download.status, queuePlace, startAt)}
                   </span>
                 </div>
               )}
               {download.status === 'downloading' && (
-                <span className="text-xs text-cyan-400">{progressPercent.toFixed(1)}%</span>
+                <span className="text-xs text-cyan-400">{converting ? 'Converting…' : `${progressPercent.toFixed(1)}%`}</span>
               )}
             </div>
 
@@ -577,7 +686,8 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               )}
 
               <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-slate-400">
-                {download.status === 'downloading' && (
+                {converting && <span className="text-cyan-400">Converting…</span>}
+                {download.status === 'downloading' && !converting && (
                   <>
                     <span>Speed: {formatSpeed(download.speed)}</span>
                     <span>ETA: {formatTime(download.pending_time)}</span>
@@ -588,30 +698,20 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 )}
                 {/* Label chip lives in the progress header while a bar is shown */}
                 {!showProgressBar && labelChip}
-                {download.error && (
-                  <div className="group relative">
-                    <span className="text-red-400 truncate">
-                      {download.error}
-                    </span>
-                    <div className="absolute top-full left-0 mt-1 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-normal pointer-events-none z-50 max-w-xs">
-                      {download.error}
-                    </div>
-                  </div>
-                )}
               </div>
             </div>
           </div>
         </div>
 
         {/* Mobile: Progress bar */}
-        <div className="sm:hidden">
+        <div className="empty:hidden sm:hidden">
           {showProgressBar && (
             <div className="mb-2">
               <div className="flex justify-between text-xs text-slate-400 mb-1">
                 <span>{formatBytes(download.downloaded_bytes)} / {formatBytes(download.total_bytes)}</span>
-                <span>{formatSpeed(download.speed)}</span>
+                {!converting && <span>{formatSpeed(download.speed)}</span>}
               </div>
-              {labelChip && <div className="mb-1">{labelChip}</div>}
+              {labelChip && <div className="mb-1 text-slate-400">{labelChip}</div>}
               <div className="h-1.5 bg-slate-700 rounded-full overflow-hidden">
                 <div
                   className={`h-full transition-all duration-300 ${download.status === 'stopped' ? 'bg-yellow-500' : download.status === 'paused' ? 'bg-amber-400' : 'progress-shimmer'}`}
@@ -626,12 +726,24 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               {labelChip}
             </div>
           )}
-          {download.error && (
-            <div className="text-xs text-red-400 truncate mb-2">
-              {download.error}
-            </div>
-          )}
         </div>
+
+        {/* Why it failed. Under the status on a phone, a full-width line below
+            everything on a desktop. A finished download's earlier attempts are
+            nobody's concern any more. */}
+        {download.error && download.status !== 'done' && (
+          <div className={`min-w-0 rounded-lg border px-3 py-2 sm:order-last sm:basis-full ${
+            download.status === 'failed' ? 'border-red-500/25 bg-red-500/5' : 'border-slate-700/60 bg-slate-800/40'}`}>
+            <ErrorNotice
+              error={download.error}
+              info={download.error_info}
+              unlocked={showSecured}
+              past={download.status !== 'failed'}
+              onRetry={() => onRetry(download.id)}
+              onQuality={download.url ? () => openAddUrl(download.url!) : undefined}
+            />
+          </div>
+        )}
 
         {/* Desktop: Right side content */}
         <div className="hidden sm:flex flex-col items-end gap-2">
@@ -639,15 +751,15 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
             {/* Status indicator - hide when downloading */}
             {download.status !== 'downloading' && (
               <div className="flex items-center gap-1.5 px-2 py-1 bg-slate-700/30 rounded-lg">
-                {getStatusIcon(download.status)}
-                <span className={`text-sm capitalize ${getStatusColor(download.status)}`}>
-                  {statusLabel(download.status, queuePlace)}
+                {startAt ? <CalendarClock className="w-4 h-4 text-violet-300" /> : getStatusIcon(download.status)}
+                <span className={`text-sm capitalize ${startAt ? 'text-violet-300' : getStatusColor(download.status)}`} title={startAt ? fullStartAt(startAt) : undefined}>
+                  {statusLabel(download.status, queuePlace, startAt)}
                 </span>
               </div>
             )}
 
             {/* View button for completed downloads */}
-            {download.status === 'done' && (
+            {offered.view && (
               <div className="group relative">
                 <button
                   onClick={handleViewClick}
@@ -691,7 +803,19 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => download.message_id && onStop(download.message_id)}
+                      onClick={() => setStartAtOpen(true)}
+                      aria-label={startAt ? 'Change start time' : 'Start at'}
+                      className="p-2 bg-violet-500/20 hover:bg-violet-500/30 text-violet-300 rounded-lg transition-colors"
+                    >
+                      <CalendarClock className="w-4 h-4" />
+                    </button>
+                    <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
+                      {startAt ? 'Change start time' : 'Start at a set time'}
+                    </div>
+                  </div>
+                  <div className="group relative">
+                    <button
+                      onClick={stop}
                       className="p-2 bg-slate-600/30 hover:bg-slate-600/50 text-slate-300 rounded-lg transition-colors"
                     >
                       <X className="w-4 h-4" />
@@ -703,10 +827,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </>
               )}
               {/* For non-telegram: show play button when stopped/failed to resume */}
-              {!isTelegram && (download.status === 'failed' || download.status === 'stopped') && (
+              {!isTelegram && offered.restart === 'retry' && (
                 <div className="group relative">
                   <button
-                    onClick={() => onRetry(download.id)}
+                    onClick={restart}
                     className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                   >
                     <Play className="w-4 h-4" />
@@ -717,10 +841,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </div>
               )}
               {/* For telegram: show retry button when failed */}
-              {isTelegram && download.status === 'failed' && (
+              {isTelegram && offered.restart === 'retry' && (
                 <div className="group relative">
                   <button
-                    onClick={() => onRetry(download.id)}
+                    onClick={restart}
                     className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -731,10 +855,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </div>
               )}
               {/* For non-telegram: show pause button when downloading */}
-              {!isTelegram && download.status === 'downloading' && (
+              {offered.stop === 'pause' && (
                 <div className="group relative">
                   <button
-                    onClick={() => download.message_id && onStop(download.message_id)}
+                    onClick={stop}
                     className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                   >
                     <Pause className="w-4 h-4" />
@@ -760,7 +884,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => setConfirmAction('stop')}
+                      onClick={stop}
                       className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                     >
                       <Square className="w-4 h-4" />
@@ -772,11 +896,11 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                 </>
               )}
               {/* Paused: Telegram, or a VPS folder pull whose files are all paused */}
-              {(isTelegram || isVps) && download.status === 'paused' && (
+              {offered.restart === 'resume' && (
                 <>
                   <div className="group relative">
                     <button
-                      onClick={() => download.message_id && onResume(download.message_id)}
+                      onClick={restart}
                       className="p-2 bg-green-500/20 hover:bg-green-500/30 text-green-400 rounded-lg transition-colors"
                     >
                       <Play className="w-4 h-4" />
@@ -787,7 +911,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   </div>
                   <div className="group relative">
                     <button
-                      onClick={() => setConfirmAction('stop')}
+                      onClick={stop}
                       className="p-2 bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-400 rounded-lg transition-colors"
                     >
                       <Square className="w-4 h-4" />
@@ -797,6 +921,19 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                     </div>
                   </div>
                 </>
+              )}
+              {offered.rename && (
+                <div className="group relative">
+                  <button
+                    onClick={() => setRenameOpen(true)}
+                    className="p-2 bg-slate-600/30 hover:bg-slate-600/50 text-slate-300 rounded-lg transition-colors"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-2 px-2 py-1 bg-slate-900 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap pointer-events-none z-50">
+                    Rename
+                  </div>
+                </div>
               )}
               <div className="group relative">
                 <button
@@ -935,7 +1072,7 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               </button>
             )}
             {/* View button for completed downloads */}
-            {download.status === 'done' && (
+            {offered.view && (
               <button
                 onClick={handleViewClick}
                 disabled={checkingVideo}
@@ -966,7 +1103,14 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   {startNowMut.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
                 </button>
                 <button
-                  onClick={() => download.message_id && onStop(download.message_id)}
+                  onClick={() => setStartAtOpen(true)}
+                  aria-label={startAt ? 'Change start time' : 'Start at'}
+                  className="p-1.5 bg-violet-500/20 text-violet-300 rounded-lg"
+                >
+                  <CalendarClock className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={stop}
                   aria-label="Leave queue"
                   className="p-1.5 bg-slate-600/30 text-slate-300 rounded-lg"
                 >
@@ -975,26 +1119,26 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
               </>
             )}
             {/* Resume/Retry button */}
-            {!isTelegram && (download.status === 'failed' || download.status === 'stopped') && (
+            {!isTelegram && offered.restart === 'retry' && (
               <button
-                onClick={() => onRetry(download.id)}
+                onClick={restart}
                 className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
               >
                 <Play className="w-4 h-4" />
               </button>
             )}
-            {isTelegram && download.status === 'failed' && (
+            {isTelegram && offered.restart === 'retry' && (
               <button
-                onClick={() => onRetry(download.id)}
+                onClick={restart}
                 className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
               >
                 <RefreshCw className="w-4 h-4" />
               </button>
             )}
             {/* Pause/Stop button */}
-            {!isTelegram && download.status === 'downloading' && (
+            {offered.stop === 'pause' && (
               <button
-                onClick={() => download.message_id && onStop(download.message_id)}
+                onClick={stop}
                 className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
               >
                 <Pause className="w-4 h-4" />
@@ -1009,28 +1153,37 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
                   <Pause className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setConfirmAction('stop')}
+                  onClick={stop}
                   className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
                 >
                   <Square className="w-4 h-4" />
                 </button>
               </>
             )}
-            {(isTelegram || isVps) && download.status === 'paused' && (
+            {offered.restart === 'resume' && (
               <>
                 <button
-                  onClick={() => download.message_id && onResume(download.message_id)}
+                  onClick={restart}
                   className="p-1.5 bg-green-500/20 text-green-400 rounded-lg"
                 >
                   <Play className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setConfirmAction('stop')}
+                  onClick={stop}
                   className="p-1.5 bg-yellow-500/20 text-yellow-400 rounded-lg"
                 >
                   <Square className="w-4 h-4" />
                 </button>
               </>
+            )}
+            {offered.rename && (
+              <button
+                onClick={() => setRenameOpen(true)}
+                aria-label="Rename"
+                className="p-1.5 bg-slate-600/30 text-slate-300 rounded-lg"
+              >
+                <Pencil className="w-4 h-4" />
+              </button>
             )}
             {/* Delete button */}
             <button
@@ -1073,6 +1226,10 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
 
       {filesOpen && <TransferFilesModal download={download} onClose={() => setFilesOpen(false)} />}
 
+      {startAtOpen && <StartAtModal download={download} startAt={startAt} onClose={() => setStartAtOpen(false)} />}
+
+      {renameOpen && <RenameDownloadModal download={download} onClose={() => setRenameOpen(false)} />}
+
       {/* Video Player Modal */}
       {videoUrl && (
         <VideoPlayerModal
@@ -1086,4 +1243,4 @@ export function DownloadItem({ download, onRetry, onStop, onPause, onResume, onD
       </div>
     </div>
   );
-}
+});

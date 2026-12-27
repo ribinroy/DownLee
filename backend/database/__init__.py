@@ -11,6 +11,7 @@ import bcrypt
 from sqlalchemy import case, create_engine, Column, Integer, BigInteger, String, Float, DateTime, Text, Boolean, Index, text as sql_text
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker, scoped_session
+from backend.audio import decode as decode_audio
 
 Base = declarative_base()
 
@@ -82,6 +83,17 @@ class Download(Base):
     # so a resume writes to the same place even if the option changed since;
     # NULL = the file sits directly in the destination folder.
     subfolder = Column(String(500), nullable=True)
+    # "Download later": not before this time (UTC). Set while the download is
+    # scheduled - `waiting`, but out of the line until then - and cleared when
+    # its time comes or it starts. A stopped or paused one keeps it, for
+    # "resume all". See backend/download_queue.py.
+    start_at = Column(DateTime, nullable=True)
+    # Height of the yt-dlp format picked, so when `format_id` is gone by the
+    # time the download starts, the closest quality is taken instead.
+    format_height = Column(Integer, nullable=True)
+    # Only the sound was asked for: '<mp3|m4a>:<quality>' (backend/audio.py),
+    # with its folder in `dest_base`; NULL = a normal download.
+    audio = Column(String(20), nullable=True)
 
     def to_dict(self):
         """Convert model to dictionary"""
@@ -114,6 +126,9 @@ class Download(Base):
             'file_count': self.file_count,
             'file_status': json.loads(self.file_status) if self.file_status else {},
             'subfolder': self.subfolder,
+            'start_at': f"{self.start_at.isoformat()}Z" if self.start_at else None,
+            'format_height': self.format_height,
+            'audio': decode_audio(self.audio),
         }
 
 
@@ -393,6 +408,10 @@ class VpsWatchFolder(Base):
 # can push it back behind a waiting one).
 QUEUED_STATUSES = ('waiting', 'downloading')
 
+# Statuses that keep a "download later" time. Starting uses it up, and a
+# failure is retried when the user says so, not at a time long past.
+SCHEDULED_STATUSES = ('waiting', 'stopped', 'paused')
+
 
 def _apply_download_update(download, changes):
     """Set fields on a Download row. A row that leaves the queue (done,
@@ -403,6 +422,8 @@ def _apply_download_update(download, changes):
             setattr(download, key, value)
     if 'status' in changes and changes['status'] not in QUEUED_STATUSES:
         download.queue_position = None
+    if 'status' in changes and changes['status'] not in SCHEDULED_STATUSES:
+        download.start_at = None
 
 
 class ThemeDownload(Base):
@@ -569,6 +590,15 @@ class DatabaseManager:
                 conn.commit()
             if 'subfolder' not in columns:
                 conn.execute(text('ALTER TABLE downloads ADD COLUMN subfolder VARCHAR(500)'))
+                conn.commit()
+            if 'start_at' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN start_at TIMESTAMP'))
+                conn.commit()
+            if 'format_height' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN format_height INTEGER'))
+                conn.commit()
+            if 'audio' not in columns:
+                conn.execute(text('ALTER TABLE downloads ADD COLUMN audio VARCHAR(20)'))
                 conn.commit()
             theme_columns = [c['name'] for c in inspector.get_columns('theme_downloads')]
             if 'clip_start' not in theme_columns:
@@ -795,7 +825,7 @@ class DatabaseManager:
                      error=None, downloaded_bytes=0, total_bytes=0, pending_time=None,
                      message_id=None, downloaded_from='telegram', url=None, author=None,
                      chat_id=None, dest_base=None, queue_position=None, format_id=None,
-                     subfolder=None):
+                     subfolder=None, start_at=None, format_height=None, audio=None):
         """Add a new download entry"""
         session = self.get_session()
         try:
@@ -822,6 +852,9 @@ class DatabaseManager:
                 queue_position=queue_position if status in QUEUED_STATUSES else None,
                 format_id=format_id,
                 subfolder=subfolder,
+                start_at=start_at,
+                format_height=format_height,
+                audio=audio,
             )
             session.add(download)
             session.commit()
@@ -902,6 +935,46 @@ class DatabaseManager:
                 query = query.filter(Download.deleted_at == None)
             downloads = query.order_by(Download.updated_at.desc()).all()
             return [d.to_dict() for d in downloads]
+        finally:
+            self.close_session()
+
+    def get_download_locations(self):
+        """Only the columns that say where each live download's file is - a
+        rename looks through the whole library for records it affects."""
+        cols = ('id', 'message_id', 'file', 'status', 'subfolder', 'dest_base',
+                'downloaded_from', 'url', 'file_deleted', 'audio')
+        session = self.get_session()
+        try:
+            rows = session.query(*(getattr(Download, c) for c in cols)).filter(
+                Download.deleted_at == None).order_by(Download.id).all()  # noqa: E711
+            return [dict(zip(cols, r)) for r in rows]
+        finally:
+            self.close_session()
+
+    def apply_rename(self, updates, theme_dirs=()):
+        """A rename's record changes, all or nothing: {download id: fields},
+        and [(old folder, new folder)] for the theme log. -> the updated rows"""
+        from sqlalchemy import or_
+        session = self.get_session()
+        try:
+            rows = []
+            for download_id, fields in updates.items():
+                row = session.query(Download).filter_by(id=download_id).one()
+                _apply_download_update(row, fields)
+                rows.append(row)
+            moved = set()
+            for old, new in theme_dirs:
+                for theme in session.query(ThemeDownload).filter(or_(
+                        ThemeDownload.movie_dir == old,
+                        ThemeDownload.movie_dir.startswith(old + '/', autoescape=True))).all():
+                    if theme.id not in moved:
+                        moved.add(theme.id)
+                        theme.movie_dir = new + theme.movie_dir[len(old):]
+            session.commit()
+            return [r.to_dict() for r in rows]
+        except Exception:
+            session.rollback()
+            raise
         finally:
             self.close_session()
 
@@ -1892,6 +1965,19 @@ class DatabaseManager:
         try:
             rows = session.query(Download).filter_by(
                 downloaded_from='vps', url=remote_path, deleted_at=None
+            ).order_by(Download.updated_at.desc()).all()
+            return [d.to_dict() for d in rows]
+        finally:
+            self.close_session()
+
+    def get_vps_downloads_under(self, remote_dir: str) -> list:
+        """Finished, live VPS downloads of files below this remote folder."""
+        session = self.get_session()
+        try:
+            rows = session.query(Download).filter(
+                Download.downloaded_from == 'vps', Download.status == 'done',
+                Download.deleted_at == None,  # noqa: E711
+                Download.url.startswith(remote_dir.rstrip('/') + '/', autoescape=True),
             ).order_by(Download.updated_at.desc()).all()
             return [d.to_dict() for d in rows]
         finally:

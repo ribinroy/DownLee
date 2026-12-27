@@ -1,4 +1,6 @@
-import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult } from '../types';
+import type { DownloadsResponse, Stats, UrlCheckResult, Download, SourceMapping, AnalyticsData, QueueState, StopAllResult, ErrorInfo } from '../types';
+import type { AudioFormat, AudioQuality } from '../utils/audio';
+import { ApiError } from './apiError';
 
 export const API_BASE = import.meta.env.DEV ? (import.meta.env.VITE_API_BASE || 'http://localhost:4444') : '';
 const TOKEN_KEY = 'auth_token';
@@ -227,6 +229,7 @@ export interface TransferFiles {
    *  local: VPS unreachable, so only what is on the home server. */
   source: 'live' | 'vps' | 'local';
   error: string | null;
+  error_info?: ErrorInfo;
   is_dir: boolean;
   files: {
     path: string;
@@ -263,6 +266,45 @@ export async function fetchTransferFiles(downloadId: number): Promise<TransferFi
   if (!response.ok) throw new Error(body.error || 'Failed to load the file list');
   return body;
 }
+
+/** What renaming a finished download would touch. */
+export interface RenameInfo {
+  /** The part that can be edited; `ext` stays as it is ('' for a folder). */
+  name: string;
+  ext: string;
+  is_dir: boolean;
+  path: string;
+  /** The movie folder renamed along with its film, if any. */
+  folder: string | null;
+  /** Subtitles, posters... named after it, renamed too. */
+  sidecars: string[];
+}
+
+export interface RenameResult {
+  renamed: boolean;
+  download: Download;
+  path: string;
+  folder: string | null;
+  sidecars: number;
+  /** Something the user should know, e.g. a VR lens tag that is gone. */
+  note: string | null;
+}
+
+async function renameRequest<T>(id: number, init?: RequestInit): Promise<T> {
+  const response = await authFetch(`/api/downloads/${id}/rename`, init);
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || 'Failed to rename the download');
+  return body;
+}
+
+export const fetchRenameInfo = (id: number) => renameRequest<RenameInfo>(id);
+
+/** Rename the file (or folder) on disk and its record. `name` has no extension. */
+export const renameDownload = (id: number, name: string) => renameRequest<RenameResult>(id, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ name }),
+});
 
 export interface FetchDownloadsOptions {
   search?: string;
@@ -335,7 +377,7 @@ export async function retryDownload(id: number): Promise<void> {
   // worked, so surface the server's reason.
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || 'Failed to restart the download');
+    throw new ApiError(body.error || 'Failed to restart the download', body.error_info);
   }
 }
 
@@ -371,6 +413,10 @@ export const reorderQueue = (messageIds: string[]) =>
 export const startQueuedNow = (messageId: string) =>
   queueRequest('/start-now', jsonInit('POST', { message_id: messageId }));
 
+/** When a waiting download starts (ISO, UTC); null for its normal turn. */
+export const setStartAt = (messageId: string, startAt: string | null) =>
+  queueRequest('/start-at', jsonInit('PUT', { message_id: messageId, start_at: startAt }));
+
 /** Stop every running and waiting download. */
 export const stopAllDownloads = () =>
   queueRequest('/stop-all', { method: 'POST' }) as Promise<StopAllResult>;
@@ -396,11 +442,15 @@ export async function pauseDownload(message_id: string): Promise<void> {
 }
 
 export async function resumeDownload(message_id: string): Promise<void> {
-  await authFetch(`/api/resume`, {
+  const response = await authFetch(`/api/resume`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message_id }),
   });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    throw new ApiError(body.error || 'Failed to resume the download', body.error_info);
+  }
 }
 
 export async function deleteDownload(message_id: string, delete_file: boolean = false): Promise<void> {
@@ -514,9 +564,13 @@ export interface DownloadOptions {
   ext?: string;
   filesize?: number;
   resolution?: string;
+  /** Start then instead of now (ISO, UTC). */
+  start_at?: string;
+  /** Only the sound; what is left out comes from Settings -> Audio. */
+  audio?: { format?: AudioFormat; quality?: AudioQuality; folder?: string };
 }
 
-export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string }> {
+export async function downloadUrl(options: DownloadOptions): Promise<Download | { error: string; error_info?: ErrorInfo }> {
   const response = await authFetch(`/api/url/download`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1444,6 +1498,9 @@ export interface SyncThumbnailsResult {
   explorer_freed: number;
   /** Old path-keyed previews renamed to their content key (kept, not rebuilt). */
   explorer_migrated?: number;
+  /** The player's seek-bar previews: all deleted, made again on the next open. */
+  seek_previews_deleted?: number;
+  seek_previews_freed?: number;
 }
 
 export interface CheckFilesResult {
@@ -1551,16 +1608,44 @@ export async function getYtdlpVersion(): Promise<{ version: string | null; error
   return response.json();
 }
 
-export async function upgradeYtdlp(): Promise<{ old_version?: string; new_version?: string; upgraded?: boolean; error?: string }> {
+export interface YtdlpUpdate {
+  running: boolean;
+  phase: 'checking' | 'preparing' | 'waiting' | 'installing' | 'verifying' | 'rolling_back' | null;
+  /** The version being installed. */
+  target: string | null;
+  /** yt-dlp processes it waits for, in phase `waiting`. */
+  waiting_for: number;
+  last: {
+    status: 'updated' | 'current' | 'skipped' | 'postponed' | 'offline' | 'rolled_back' | 'rollback_failed' | 'failed' | 'interrupted';
+    message: string; from: string | null; to: string | null; at: string;
+  } | null;
+  last_update: { from: string | null; to: string; at: string } | null;
+  /** A version that didn't work here: left alone until a newer one is out. */
+  skipped: { version: string; reason: string; at: string } | null;
+}
+
+export async function fetchYtdlpUpdate(): Promise<YtdlpUpdate> {
+  const response = await authFetch(`/api/jobs/ytdlp-update`);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as { error?: string }).error || 'Failed to load the yt-dlp update');
+  return data as YtdlpUpdate;
+}
+
+/** Starts an update and answers at once; `started` is false when one was
+ *  already running. */
+export async function upgradeYtdlp(retrySkipped = false): Promise<YtdlpUpdate & { started: boolean }> {
   const response = await authFetch(`/api/jobs/ytdlp-upgrade`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ retry_skipped: retrySkipped }),
   });
   if (response.status === 401) {
     clearToken();
     window.location.reload();
   }
-  return response.json();
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data as { error?: string }).error || 'Failed to update yt-dlp');
+  return data as YtdlpUpdate & { started: boolean };
 }
 
 // --- Media tokens -----------------------------------------------------------

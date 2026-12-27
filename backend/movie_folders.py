@@ -34,6 +34,7 @@ music.
   of the folder. Every step skips what is already done, so running twice is
   harmless.
 """
+import functools
 import json
 import logging
 import os
@@ -44,8 +45,12 @@ import subprocess
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
+from backend import media_servers
+from backend.heartbeat import describe
 from backend.utils import find_tool, ytdlp_tool_args
+from backend.ytdlp_gate import gate
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +151,60 @@ def set_options(folder, **changes) -> dict:
         data.pop(key, None)
     get_db().set_setting(SETTING_KEY, json.dumps(data, sort_keys=True))
     return opts
+
+
+# --------------------------------------------------------------------------
+# Keeping a rename and the background work apart
+# --------------------------------------------------------------------------
+
+# Held while files are moved around in library folders: by the organiser and
+# the theme clean-up (which also run off the worker, from the daily job) and
+# by a rename (backend/download_rename.py).
+_folder_lock = threading.RLock()
+# How long a rename waits for the worker before it says "try again".
+HOLD_WAIT = 5
+
+
+class FolderBusy(Exception):
+    """The background worker is at work in a folder about to be renamed."""
+
+
+def _folder_locked(fn):
+    @functools.wraps(fn)
+    def locked(*args, **kwargs):
+        with _folder_lock:
+            return fn(*args, **kwargs)
+    return locked
+
+
+@contextmanager
+def hold(paths):
+    """Keep the worker off `paths` while they are renamed: a theme fetched
+    into a folder that is renamed meanwhile would bring the old one back.
+    Raises FolderBusy when a job there doesn't end within HOLD_WAIT."""
+    with _worker.hold([str(p) for p in paths]):
+        if not _folder_lock.acquire(timeout=HOLD_WAIT):
+            raise FolderBusy('Movie folders are being organised - try again in a moment')
+        try:
+            yield
+        finally:
+            _folder_lock.release()
+
+
+def folder_renamed(old, new):
+    """Point what the worker remembers about a folder at its new name.
+    Called inside hold()."""
+    old, new = str(old), str(new)
+    with _failed_lock:
+        for key in [k for k in _failed if _within(k, old)]:
+            _failed[new + key[len(old):]] = _failed.pop(key)
+    for entry in _worker.take_themes(old):
+        target = new + entry['target'][len(old):]
+        request_theme(target, Path(target).name, force=bool(entry.get('force')), url=entry.get('url'))
+
+
+def _within(path, folder) -> bool:
+    return path == folder or path.startswith(folder.rstrip('/') + '/')
 
 
 # --------------------------------------------------------------------------
@@ -380,6 +439,34 @@ def _tail(text: str, lines: int = 6) -> str:
     return '\n'.join(kept[-lines:])
 
 
+# While yt-dlp itself is being updated a theme waits: a minute as a rule, a few
+# when the new version has to be rolled back.
+THEME_GATE_WAIT = 900
+
+
+def theme_match(skip=()) -> str:
+    """Which search results are taken: the right length, and none of `skip`."""
+    return (f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}'
+            + ''.join(f" & id != '{vid}'" for vid in skip))
+
+
+def theme_args(folder) -> list:
+    """yt-dlp's options for a theme, which an update tries the new version
+    with too (backend/ytdlp_update.py)."""
+    return [
+        '--max-downloads', '1', '--no-playlist', '--no-mtime',
+        '-x', '--audio-format', 'mp3', '--audio-quality', '0',
+        *ytdlp_tool_args(), '--socket-timeout', '30',
+        '--print', f'after_move:{_PICKED}',
+        '--print', f'after_move:{_HEATMAP}',
+        '-o', str(Path(folder) / 'theme.%(ext)s'),
+    ]
+
+
+def search_args() -> list:
+    return ['--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30', *ytdlp_tool_args()]
+
+
 def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict = None,
                 skip_ids=None, url: str = None) -> str:
     """Download the theme of the movie in `movie_dir` as `theme.mp3`.
@@ -414,8 +501,6 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
         return 'no_title'
 
     skip = [vid for vid in (skip_ids or []) if vid and re.fullmatch(r'[\w-]+', vid)]
-    match = f'duration >= {THEME_MIN_SECONDS} & duration <= {THEME_MAX_SECONDS}'
-    match += ''.join(f" & id != '{vid}'" for vid in skip)
     if skip:
         detail['skipped_videos'] = len(skip)
 
@@ -425,18 +510,11 @@ def fetch_theme(movie_dir, name: str = None, force: bool = False, detail: dict =
     # runs as its own user) then fails to read it and drops its watcher.
     os.chmod(tmp, 0o755)
     try:
-        source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', match]
-        cmd = [
-            _ytdlp_path(), *source,
-            '--max-downloads', '1', '--no-playlist', '--no-mtime',
-            '-x', '--audio-format', 'mp3', '--audio-quality', '0',
-            *ytdlp_tool_args(), '--socket-timeout', '30',
-            '--print', f'after_move:{_PICKED}',
-            '--print', f'after_move:{_HEATMAP}',
-            '-o', str(tmp / 'theme.%(ext)s'),
-        ]
+        source = [url] if url else [f'ytsearch{5 + len(skip)}:{query}', '--match-filter', theme_match(skip)]
+        cmd = [_ytdlp_path(), *source, *theme_args(tmp)]
         try:
-            result = _run(cmd, THEME_TIMEOUT)
+            with gate.use(THEME_GATE_WAIT):
+                result = _run(cmd, THEME_TIMEOUT)
         except (OSError, subprocess.SubprocessError) as e:
             logger.warning(f"[theme] yt-dlp could not run for {movie_dir}: {e}")
             detail['error'] = str(e)
@@ -476,11 +554,10 @@ def search_themes(query: str, limit: int = SEARCH_RESULTS) -> list:
     query = (query or '').strip()
     if not query:
         raise ValueError('Nothing to search for')
-    cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}',
-           '--flat-playlist', '--dump-json', '--no-warnings', '--socket-timeout', '30',
-           *ytdlp_tool_args()]
+    cmd = [_ytdlp_path(), f'ytsearch{max(1, min(int(limit), 20))}:{query}', *search_args()]
     try:
-        result = _run(cmd, 90)
+        with gate.use():
+            result = _run(cmd, 90)
     except (OSError, subprocess.SubprocessError) as e:
         raise ValueError(f'yt-dlp could not run: {e}')
     out = []
@@ -612,6 +689,7 @@ def _still_arriving(movie_dir: Path, active: set) -> bool:
         return True
 
 
+@_folder_locked
 def remove_orphan_themes(folder, active=None) -> dict:
     """Movie folders in `folder` whose movie is gone: their theme.mp3 is
     deleted, and the folder too once nothing else is left in it.
@@ -670,6 +748,7 @@ def stop() -> dict:
     return _worker.cancel()
 
 
+@_folder_locked
 def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
     """Put every movie lying loose in `folder` into a folder of its own, and
     (with the theme option, or `themes=True`) queue a theme for every movie
@@ -730,6 +809,7 @@ def organize_folder(folder, dry_run: bool = False, themes: bool = None) -> dict:
             report['skipped'].append({'path': str(entry), 'reason': str(e)})
 
     if moved_names:
+        media_servers.path_changed(folder)
         # Records of the moved files learn where they went, so the downloads
         # list still finds, plays and thumbnails them.
         db = get_db()
@@ -787,6 +867,11 @@ class _Worker:
         self._running = {}             # entry id -> (key, entry)
         self._recent = []
         self._seq = 0
+        self._holds = []               # path lists being renamed (see hold())
+        self._started_at = None        # when a job last started / ended, for health()
+        self._ended_at = None
+        self._failures = 0             # jobs in a row that raised
+        self._last_error = None
 
     def submit(self, key, fn, *args, **info):
         with self._lock:
@@ -814,6 +899,45 @@ class _Worker:
             running = any(e['kind'] != 'event' for _k, e in self._running.values())
         return {'cancelled': len(dropped), 'stopped': bool(running and _kill_running())}
 
+    @staticmethod
+    def _touches(key, paths) -> bool:
+        """Would this job work in one of `paths`? A download event may lead
+        anywhere, so it always counts (it is over in milliseconds)."""
+        if key[0] == 'theme':
+            return any(_within(key[1], p) for p in paths)
+        if key[0] == 'organize':
+            return any(_within(key[1], p) or _within(p, key[1]) for p in paths)
+        return True
+
+    @contextmanager
+    def hold(self, paths):
+        """Start no job touching `paths` until the block ends, after waiting
+        for the ones already running."""
+        with self._lock:
+            self._holds.append(paths)
+            free = self._idle.wait_for(
+                lambda: not any(self._touches(k, paths) for k, _e in self._running.values()),
+                timeout=HOLD_WAIT)
+            if not free:
+                self._release(paths)
+                raise FolderBusy('Its movie folder is being worked on (a theme song or organising) '
+                                 '- try again in a moment')
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._release(paths)
+
+    def _release(self, paths):
+        self._holds = [h for h in self._holds if h is not paths]
+        self._idle.notify_all()
+
+    def take_themes(self, folder) -> list:
+        """Remove and return the waiting theme jobs at or below `folder`."""
+        with self._lock:
+            keys = [k for k in self._pending if k[0] == 'theme' and _within(k[1], folder)]
+            return [self._pending.pop(k) for k in keys]
+
     def _loop(self):
         while True:
             key, fn, args, entry_id = self._q.get()
@@ -822,12 +946,14 @@ class _Worker:
                 if entry is None or entry['id'] != entry_id:
                     continue                    # cancelled while waiting
                 # The same folder already being worked on: wait for it
-                while any(k == key for k, _e in self._running.values()):
+                # - and so is one being renamed
+                while (any(k == key for k, _e in self._running.values())
+                       or any(self._touches(key, h) for h in self._holds)):
                     self._idle.wait()
                 if self._pending.get(key) is not entry:
                     continue                    # cancelled while it waited
                 del self._pending[key]
-                entry['started_at'] = time.time()
+                entry['started_at'] = self._started_at = time.time()
                 self._running[entry_id] = (key, entry)
             try:
                 outcome = fn(*args)
@@ -840,10 +966,32 @@ class _Worker:
             with self._lock:
                 self._running.pop(entry_id, None)
                 self._idle.notify_all()
+                self._ended_at = time.time()
+                if status == 'error':
+                    self._failures += 1
+                    self._last_error = {'at': self._ended_at, 'message': describe(extra.get('error') or 'Error')}
+                else:
+                    self._failures = 0
                 if entry['kind'] != 'event':
                     entry.update(extra, status=status, finished_at=time.time())
                     self._recent.insert(0, entry)
                     del self._recent[RECENT_JOBS:]
+
+    def health(self) -> dict:
+        """For the Status page: how the pool is doing, naming no folder."""
+        with self._lock:
+            return {
+                'threads': len(self._threads),
+                'alive': sum(t.is_alive() for t in self._threads),
+                'running': len(self._running),
+                'running_since': min((e['started_at'] for _k, e in self._running.values()), default=None),
+                'waiting': len(self._pending),
+                'waiting_since': min((e['queued_at'] for e in self._pending.values()), default=None),
+                'started_at': self._started_at,
+                'ended_at': self._ended_at,
+                'failures': self._failures,
+                'last_error': self._last_error,
+            }
 
     def snapshot(self):
         """{running: [...], current: the first of them or None, queued, recent}."""
@@ -941,6 +1089,8 @@ def _theme_job(movie_dir, name=None, force=False, download_id=None, url=None):
         size=detail.get('size'), clip_start=detail.get('clip_start'), clip_from=detail.get('clip_from'),
         error=detail.get('error'), finished_at=datetime.utcnow())
     _emit_theme(download_id, row)
+    if status == 'done':
+        media_servers.path_changed(movie_dir)
     return {'status': status, 'theme_id': row['id'], 'download_id': download_id, **detail}
 
 
@@ -970,6 +1120,10 @@ def request_organize(folder):
     return _worker.submit(('organize', normalize(folder)), organize_folder, normalize(folder))
 
 
+def health() -> dict:
+    return _worker.health()
+
+
 def activity() -> dict:
     """What the worker is doing: {current, queued, recent}, each entry
     {id, kind: theme|organize, target, queued_at, started_at?, finished_at?,
@@ -981,8 +1135,8 @@ def activity() -> dict:
 def handle_event(download: dict, phase: str):
     """Do this download's part: its theme, and with `include_existing` the
     rest of its folder. Called on the worker thread."""
-    if not download or download.get('deleted_at'):
-        return
+    if not download or download.get('deleted_at') or download.get('audio'):
+        return  # a song is never a movie, wherever it is saved
     base = destination_base(download)
     opts = options_for(base)
     if not opts['movie_folders']:
@@ -998,7 +1152,13 @@ def handle_event(download: dict, phase: str):
 
 def download_event(message_id, phase: str):
     """A download started or ended. Never raises and never blocks: the
-    handlers call this from their event loops and transfer threads."""
+    handlers call this from their event loops and transfer threads.
+
+    A finished one is also announced to Jellyfin/Plex, whatever the folder's
+    options (backend/media_servers.py)."""
+    if phase == 'done':
+        media_servers.download_finished(message_id)
+
     def run():
         from backend.database import get_db
         handle_event(get_db().get_download_by_message_id(message_id), phase)

@@ -33,10 +33,13 @@ import socket
 import threading
 import time
 
+from backend import heartbeat
 from backend.config import (
     NET_PROBE_HOSTS, NET_PROBE_INTERVAL, NET_STALL_SECONDS,
 )
+from backend.bandwidth import limiter
 from backend.database import get_db
+from backend.errors import status_payload
 from backend.resume import resume_download
 
 logger = logging.getLogger(__name__)
@@ -53,6 +56,7 @@ NEAR_DONE_PROGRESS = 99
 # and mark it failed - better an honest failure with a retry button than a row
 # that claims to be downloading forever.
 STARTUP_RESUME_ATTEMPTS = 10
+UNRESUMED = 'Interrupted by a restart and could not be resumed automatically'
 
 
 def probe_connectivity(hosts=None, timeout=4.0) -> bool:
@@ -91,19 +95,24 @@ class NetworkWatchdog(threading.Thread):
         self._stopping.set()
 
     def run(self):
+        heartbeat.register('net_watchdog', every=self.interval, stuck_after=600)
         # A moment's grace so the first tick doesn't race database init.
         time.sleep(10)
         while not self._stopping.is_set():
+            heartbeat.begin('net_watchdog')
             try:
                 self.tick()
             except Exception as e:  # noqa: BLE001 - the thread must survive
                 logger.warning("network watchdog tick failed: %s", e)
+                heartbeat.fail('net_watchdog', e)
+            heartbeat.end('net_watchdog')
             self._stopping.wait(self.interval)
 
     # --- The tick ---------------------------------------------------------
     def tick(self, now=None):
         now = now or time.time()
         online = self._probe()
+        heartbeat.observe('internet', None if online else 'No connection to the internet')
 
         if self.online and not online:
             self.online = False
@@ -148,6 +157,8 @@ class NetworkWatchdog(threading.Thread):
             if status == 'failed':
                 self._resume(download, force=False, reason="failed while the link was down")
             elif status == 'downloading' and (download.get('downloaded_bytes') or 0) <= bytes_before:
+                if self._held_back(message_id, RECONNECT_GRACE):
+                    continue  # slow because of the speed limit; the stall sweep still watches it
                 # Still "downloading" but not a byte moved since the outage:
                 # whatever it is waiting on is never coming back.
                 self._resume(download, force=True, reason="no progress since the link dropped")
@@ -184,9 +195,8 @@ class NetworkWatchdog(threading.Thread):
                 unresumed.append(message_id)  # Telegram still connecting, most likely
                 continue
             db.update_download_by_message_id(
-                message_id, status='failed', speed=0, pending_time=None,
-                error='Interrupted by a restart and could not be resumed automatically')
-            self._emit_status(message_id, 'failed')
+                message_id, status='failed', speed=0, pending_time=None, error=UNRESUMED)
+            self._emit_status(message_id, 'failed', UNRESUMED)
         self._orphans = unresumed
 
     # --- Stall handling ---------------------------------------------------
@@ -203,6 +213,9 @@ class NetworkWatchdog(threading.Thread):
             if not previous or previous[0] != bytes_now:
                 marks[message_id] = (bytes_now, now)   # moving, or newly seen
                 continue
+            if self._held_back(message_id, self.stall_seconds):
+                marks[message_id] = (bytes_now, now)  # slow on purpose, not stalled
+                continue
             marks[message_id] = previous
             if now - previous[1] < self.stall_seconds:
                 continue
@@ -216,11 +229,26 @@ class NetworkWatchdog(threading.Thread):
         self._marks = marks
 
     # --- Helpers ----------------------------------------------------------
+    @staticmethod
+    def _held_back(message_id, within):
+        """Whether the speed limit is why this download shows no progress: it
+        is being held back, or received bytes under the limit in the last
+        `within` seconds. A dead one receives nothing, so it still counts as
+        stalled once that long has passed."""
+        quiet = limiter.quiet_for(message_id)
+        return quiet is not None and quiet < within
+
     def _downloading(self):
         return get_db().get_downloads_by_status('downloading')
 
     def _resume(self, download, force, reason) -> bool:
         name = download.get('file') or download.get('message_id')
+        # No room on its disk: it waits in the queue instead of being restarted
+        # into a full disk (backend/disk_guard.py)
+        from backend.download_queue import hold_for_space
+        if hold_for_space(download, force=force):
+            logger.info("not resuming %s: its disk is low on space", name)
+            return True
         logger.info("resuming %s (%s)", name, reason)
         print(f"🔄 Resuming download: {name} ({reason})")
         if resume_download(download, force=force):
@@ -228,8 +256,8 @@ class NetworkWatchdog(threading.Thread):
         logger.warning("could not resume %s", name)
         return False
 
-    def _emit_status(self, message_id, status):
+    def _emit_status(self, message_id, status, error=None):
         from backend.web_app import get_socketio
         socketio = get_socketio()
         if socketio:
-            socketio.emit('download:status', {'message_id': message_id, 'status': status})
+            socketio.emit('download:status', status_payload(message_id, status, error))

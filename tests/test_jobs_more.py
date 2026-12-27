@@ -71,6 +71,7 @@ def test_sync_thumbnails_handles_every_case_in_one_sweep(db, fake_media):
         'meta_extracted': 1, 'no_duration': 0, 'not_video': 1, 'failed': 0,
         'explorer_pruned': 2, 'explorer_kept': 5, 'explorer_freed': 1024,
         'explorer_migrated': 0,
+        'seek_previews_deleted': 0, 'seek_previews_freed': 0,
     }
     assert not (SCREENSHOTS_DIR / str(orphan['id'])).exists()
     assert db.get_download_by_id(orphan['id'])['thumb_count'] == 0
@@ -107,6 +108,7 @@ def test_sync_thumbnails_summary(db):
                                  'explorer_pruned': 4}) == \
         '2 generated, 1 orphans removed, 3 counts fixed, 4 explorer thumbs pruned'
     assert jobs._summarize_sync({'explorer_migrated': 5}) == '5 explorer thumbs renamed to content keys'
+    assert jobs._summarize_sync({'seek_previews_deleted': 7}) == '7 seek previews cleared'
 
 
 def test_sync_thumbnails_route_runs_the_job_and_records_it(client, db, auth, fake_media):
@@ -115,74 +117,6 @@ def test_sync_thumbnails_route_runs_the_job_and_records_it(client, db, auth, fak
     assert res.get_json()['explorer_pruned'] == 2
     entry = jobs.read_schedules()['sync_thumbnails']
     assert entry['last_status'] == 'ok' and entry['last_summary'] == '2 explorer thumbs pruned'
-
-
-# --- ytdlp_upgrade ----------------------------------------------------------------
-
-@pytest.fixture
-def fake_pip(monkeypatch):
-    """subprocess.run scripted by command: yt-dlp --version answers from a
-    list of versions, pip answers with the given exit code."""
-    state = {'versions': ['2026.01.01', '2026.02.02'], 'pip_rc': 0, 'calls': []}
-
-    class Result:
-        def __init__(self, stdout='', stderr='', returncode=0):
-            self.stdout, self.stderr, self.returncode = stdout, stderr, returncode
-
-    def run(argv, **kw):
-        state['calls'].append(argv)
-        if argv[1:] == ['--version']:
-            v = state['versions'].pop(0) if len(state['versions']) > 1 else state['versions'][0]
-            return Result(stdout=v + '\n')
-        return Result(stderr='boom\n', returncode=state['pip_rc'])
-
-    monkeypatch.setattr(jobs.subprocess, 'run', run)
-    return state
-
-
-def test_ytdlp_upgrade_reports_the_version_change(db, fake_pip):
-    assert jobs.run_job('ytdlp_upgrade') == {
-        'old_version': '2026.01.01', 'new_version': '2026.02.02', 'upgraded': True}
-    assert fake_pip['calls'][1][-3:] == ['install', '--upgrade', 'yt-dlp']
-    assert fake_pip['calls'][1][0].endswith('venv/bin/pip')
-    entry = jobs.read_schedules()['ytdlp_upgrade']
-    assert entry['last_status'] == 'ok'
-    assert entry['last_summary'] == 'upgraded 2026.01.01 -> 2026.02.02'
-
-
-def test_ytdlp_upgrade_already_current(db, fake_pip):
-    fake_pip['versions'] = ['2026.02.02']
-    assert jobs.run_job('ytdlp_upgrade')['upgraded'] is False
-    assert jobs.read_schedules()['ytdlp_upgrade']['last_summary'] == 'already up to date (2026.02.02)'
-
-
-def test_a_failed_pip_run_is_recorded_as_an_error_and_raised(db, fake_pip):
-    fake_pip['pip_rc'] = 1
-    with pytest.raises(RuntimeError, match='boom'):
-        jobs.run_job('ytdlp_upgrade')
-    entry = jobs.read_schedules()['ytdlp_upgrade']
-    assert entry['last_status'] == 'error' and entry['last_summary'] == 'boom'
-    assert entry['last_run']
-
-
-def test_a_failed_pip_run_without_output_still_has_a_reason(db, fake_pip, monkeypatch):
-    fake_pip['pip_rc'] = 2
-    real = jobs.subprocess.run
-
-    def run(argv, **kw):
-        r = real(argv, **kw)
-        r.stderr = ''
-        return r
-    monkeypatch.setattr(jobs.subprocess, 'run', run)
-    with pytest.raises(RuntimeError, match='pip failed'):
-        jobs.run_ytdlp_upgrade()
-
-
-def test_the_upgrade_route(client, db, auth, fake_pip):
-    assert client.post('/api/jobs/ytdlp-upgrade', headers=auth).get_json()['upgraded'] is True
-    fake_pip['pip_rc'] = 1
-    res = client.post('/api/jobs/ytdlp-upgrade', headers=auth)
-    assert res.status_code == 500 and res.get_json()['error'] == 'boom'
 
 
 # --- check_files --------------------------------------------------------------------
@@ -214,7 +148,7 @@ def test_read_schedules_fills_defaults_and_ignores_broken_json(db):
     assert set(schedules) == set(jobs.JOBS)
     assert schedules['check_files'] == {
         'enabled': False, 'time': '03:00', 'days': jobs.ALL_DAYS, 'last_run': None,
-        'last_status': None, 'last_summary': None, 'armed_at': None, 'options': {}}
+        'last_status': None, 'last_summary': None, 'armed_at': None, 'retry_at': None, 'chosen': False, 'options': {}}
     # A job's options come with their defaults
     assert schedules['sync_thumbnails']['options'] == {'after_download': True}
 

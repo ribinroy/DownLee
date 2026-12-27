@@ -72,7 +72,7 @@ export function ConfirmDialog({
 
   return createPortal(
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-sm border border-slate-700 shadow-xl">
+      <div role="alertdialog" aria-modal="true" aria-label={title} className="bg-slate-800 rounded-xl w-full max-w-sm border border-slate-700 shadow-xl">
         <div className="p-4 sm:p-6">
           <div className="flex items-start gap-3 sm:gap-4">
             <div className={`p-2 rounded-full bg-slate-700/50 ${styles.icon}`}>

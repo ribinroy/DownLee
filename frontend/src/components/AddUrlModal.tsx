@@ -1,17 +1,25 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Link, Loader2, AlertCircle, CheckCircle, Download, Folder, Magnet, Send, Upload } from 'lucide-react';
+import { X, Link, Loader2, AlertCircle, CalendarClock, CheckCircle, Download, Film, Folder, Magnet, Music, Send, Upload } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { fetchMappings, type TorrentClient } from '../api';
+import { browseLocal, fetchMappings, type TorrentClient } from '../api';
 import { qk } from '../api/queryKeys';
 import type { UrlCheckResult, VideoFormat, SourceMapping } from '../types';
 import { formatBytes } from '../utils/format';
+import { START_NOW, startProblem, startTime, type StartChoice } from '../utils/startAt';
+import { notify } from '../lib/notify';
+import { StartAtPicker } from './StartAtPicker';
+import { AudioPicker } from './AudioPicker';
+import { FolderBrowser } from './FolderBrowser';
+import type { AudioFormat, AudioQuality } from '../utils/audio';
+import { useAudioSettings } from '../hooks/useAudioSettings';
 import { TORRENT_CLIENTS } from '../utils/torrent';
 import { useTorrentConfig, useAddTorrent, useAddTorrentFile } from '../hooks/useTorrents';
 import { useVpsFolders } from '../hooks/useVps';
 import { useMappings } from '../hooks/useSettings';
 import { useCheckUrl } from '../hooks/useMisc';
 import { useDownloadUrl } from '../hooks/useDownloads';
+import { ErrorNotice } from './ErrorNotice';
 
 export const isMagnetLink = (s: string) => s.trim().toLowerCase().startsWith('magnet:');
 
@@ -71,6 +79,13 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
   const [error, setError] = useState<string | null>(null);
   const [customFilename, setCustomFilename] = useState('');
   const [sourceMapping, setSourceMapping] = useState<SourceMapping | null>(null);
+  const [start, setStart] = useState<StartChoice>(START_NOW);
+  // Only the sound. What isn't picked here follows Settings -> Audio.
+  const [audioOnly, setAudioOnly] = useState(false);
+  const [audioFormat, setAudioFormat] = useState<AudioFormat | null>(null);
+  const [audioQuality, setAudioQuality] = useState<AudioQuality | null>(null);
+  const [audioFolder, setAudioFolder] = useState<string | null>(null);
+  const [pickingFolder, setPickingFolder] = useState(false);
   // Magnet / .torrent -> VPS torrent client state
   const [magnetMode, setMagnetMode] = useState(false);
   const [magnetClient, setMagnetClient] = useState<TorrentClient | ''>('');
@@ -97,6 +112,14 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
   const addTorrentFileMut = useAddTorrentFile();
   const checkUrlMut = useCheckUrl();
   const downloadUrlMut = useDownloadUrl();
+  const sound = checkResult?.supported ? checkResult.audio : null;
+  const { data: audioDefaults } = useAudioSettings(isOpen && !!sound);
+  const asAudio = audioOnly && !!sound;
+  const soundFormat = audioFormat ?? audioDefaults?.format ?? 'mp3';
+  const soundFolder = audioFolder ?? sound?.folder ?? '';
+  // Said here rather than after the dialog is gone
+  const folderProblem = asAudio && !audioFolder && soundFolder === audioDefaults?.folder ? audioDefaults.problem : null;
+  const blocked = !!startProblem(start) || !!folderProblem;
 
   const torrentClients = useMemo<TorrentClient[]>(() => {
     const c: TorrentClient[] = [];
@@ -203,6 +226,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
     try {
       const result = await checkUrlMut.mutateAsync(urlToCheck.trim());
       setCheckResult(result);
+      setAudioOnly(!!result.audio?.only);  // a song or a podcast: there is only sound
       if (!result.supported) {
         setError(result.error || 'URL not supported');
       }
@@ -290,23 +314,41 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
   }, [checkResult?.supported]);
 
   const handleDownload = async () => {
-    if (!url.trim() || !checkResult?.supported) return;
+    if (!url.trim() || !checkResult?.supported || blocked) return;
+    const startAt = startTime(start);
 
     // Close modal immediately
     handleClose();
 
     // Start download in background
     try {
-      await downloadUrlMut.mutateAsync({
+      const res = await downloadUrlMut.mutateAsync({
         url: url.trim(),
-        format_id: selectedFormat?.format_id,
         title: customFilename.trim() || checkResult.title,
-        ext: selectedFormat?.ext || checkResult.ext,
-        filesize: selectedFormat?.filesize || checkResult.filesize,
-        resolution: selectedFormat?.resolution,
+        ...(asAudio ? {
+          filesize: sound?.size[soundFormat] ?? undefined,
+          // What the settings fill in is left to the server while they aren't here
+          audio: {
+            ...((audioFormat || audioDefaults) && { format: soundFormat }),
+            ...(audioQuality && { quality: audioQuality }),
+            ...(audioFolder && { folder: audioFolder }),
+          },
+        } : {
+          format_id: selectedFormat?.format_id,
+          ext: selectedFormat?.ext || checkResult.ext,
+          filesize: selectedFormat?.filesize || checkResult.filesize,
+          resolution: selectedFormat?.resolution,
+        }),
+        ...(startAt && { start_at: startAt.toISOString() }),
       });
-    } catch {
-      // Error will be shown in the download list
+      // Refused before there was a download: no row will show why
+      if ('error_info' in res && res.error_info && !('id' in res)) {
+        notify({ type: 'error', title: res.error_info.title, message: res.error_info.hint, duration: 8000 });
+      } else if (!('id' in res) && res.error) {
+        notify({ type: 'error', title: "Couldn't add the download", message: res.error, duration: 7000 });
+      }
+    } catch (e) {
+      notify({ type: 'error', title: "Couldn't add the download", message: (e as Error).message, duration: 7000 });
     }
   };
 
@@ -317,6 +359,12 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
     setError(null);
     setCustomFilename('');
     setSourceMapping(null);
+    setStart(START_NOW);
+    setAudioOnly(false);
+    setAudioFormat(null);
+    setAudioQuality(null);
+    setAudioFolder(null);
+    setPickingFolder(false);
     setMagnetMode(false);
     setTorrentFiles([]);
     setBatchDone(false);
@@ -361,7 +409,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
 
   return createPortal(
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[100] p-3 sm:p-4">
-      <div className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl max-h-[90vh] flex flex-col">
+      <div role="dialog" aria-modal="true" aria-label="Add URL Download" className="bg-slate-800 rounded-xl w-full max-w-lg border border-slate-700 shadow-xl max-h-[90vh] flex flex-col">
         {/* Header */}
         <div className="flex items-center justify-between p-3 sm:p-4 border-b border-slate-700">
           <div className="flex items-center gap-2">
@@ -430,7 +478,16 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
           {error && (
             <div className="flex items-start gap-2 p-3 bg-red-500/10 border border-red-500/30 rounded-lg">
               <AlertCircle className="w-5 h-5 text-red-400 flex-shrink-0 mt-0.5" />
-              <p className="text-sm text-red-400">{error}</p>
+              {checkResult ? (
+                <ErrorNotice
+                  error={error}
+                  info={checkResult.error_info}
+                  unlocked={showSecured}
+                  onRetry={() => doCheck(url)}
+                  retryLabel="Check again"
+                  onLeave={handleClose}
+                />
+              ) : <p className="text-sm text-red-400">{error}</p>}
             </div>
           )}
 
@@ -567,8 +624,53 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
                 </div>
               </div>
 
+              {sound && (
+                <div role="group" aria-label="What to save" className="flex gap-2 pt-2 border-t border-green-500/20">
+                  {([[false, sound.only ? 'Original file' : 'Video', Film], [true, 'Audio only', Music]] as const).map(([audio, label, Icon]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      aria-pressed={audioOnly === audio}
+                      onClick={() => setAudioOnly(audio)}
+                      className={`flex-1 flex items-center justify-center gap-2 py-2 px-2.5 rounded-lg text-sm border transition-colors ${
+                        audioOnly === audio
+                          ? 'bg-cyan-500/20 border-cyan-500/50 text-white'
+                          : 'bg-slate-900 border-slate-600 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" /> {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {asAudio && (
+                <div className="space-y-2.5">
+                  <AudioPicker
+                    format={soundFormat}
+                    quality={audioQuality ?? audioDefaults?.quality ?? 'best'}
+                    onFormat={setAudioFormat}
+                    onQuality={setAudioQuality}
+                    original={soundFormat === 'm4a' && sound.aac}
+                  />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Folder className="w-4 h-4 text-slate-400 shrink-0" />
+                    <span className="flex-1 min-w-0 text-xs sm:text-sm text-slate-300 break-all">{soundFolder}</span>
+                    <button
+                      type="button"
+                      onClick={() => setPickingFolder(true)}
+                      aria-label="Change folder"
+                      className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs sm:text-sm text-cyan-300 hover:bg-slate-700/60"
+                    >
+                      Change
+                    </button>
+                  </div>
+                  {folderProblem && <p role="alert" className="text-xs text-red-400 break-words">{folderProblem}</p>}
+                </div>
+              )}
+
               {/* Format Selection */}
-              {formats.length > 0 && (
+              {!asAudio && formats.length > 0 && (
                 <div className="pt-2 border-t border-green-500/20">
                   <p className="text-xs sm:text-sm text-slate-400 mb-2">Quality:</p>
                   <div className="space-y-1.5 max-h-32 sm:max-h-40 overflow-y-auto">
@@ -600,6 +702,13 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
               )}
             </div>
           )}
+
+          {checkResult?.supported && (
+            <div>
+              <p className="text-xs sm:text-sm text-slate-400 mb-1.5 sm:mb-2">Start at</p>
+              <StartAtPicker value={start} onChange={setStart} />
+            </div>
+          )}
         </div>
 
         {/* Custom Filename Input */}
@@ -618,7 +727,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
               className="w-full bg-slate-900 border border-slate-600 rounded-lg py-2 sm:py-2.5 px-3 text-sm sm:text-base text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors"
             />
             {/* Destination folder from the source's spec (configured in Settings -> Sources) */}
-            {sourceMapping?.folder && (
+            {!asAudio && sourceMapping?.folder && (
               <div className="flex items-center gap-1 mt-1.5 text-xs text-slate-500 min-w-0">
                 <Folder className="w-3.5 h-3.5 flex-shrink-0" />
                 <span className="truncate">{sourceMapping.folder}</span>
@@ -674,7 +783,7 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
           ) : checkResult?.supported ? (
             <button
               onClick={handleDownload}
-              disabled={downloading}
+              disabled={downloading || blocked}
               className="flex-1 py-2 sm:py-2.5 px-3 sm:px-4 bg-cyan-600 hover:bg-cyan-500 disabled:bg-cyan-800 disabled:cursor-not-allowed text-white text-sm sm:text-base rounded-lg transition-colors flex items-center justify-center gap-2"
             >
               {downloading ? (
@@ -684,9 +793,10 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
                 </>
               ) : (
                 <>
-                  <Download className="w-4 h-4" />
-                  <span>Download</span>
-                  {selectedFormat?.resolution && selectedFormat.resolution !== 'best' && (
+                  {start.kind === 'now' ? <Download className="w-4 h-4" /> : <CalendarClock className="w-4 h-4" />}
+                  <span>{start.kind === 'now' ? 'Download' : 'Schedule'}</span>
+                  {asAudio && <span className="hidden sm:inline">({soundFormat.toUpperCase()})</span>}
+                  {!asAudio && selectedFormat?.resolution && selectedFormat.resolution !== 'best' && (
                     <span className="hidden sm:inline">({selectedFormat.resolution})</span>
                   )}
                 </>
@@ -710,6 +820,17 @@ export function AddUrlModal({ isOpen, onClose, initialUrl, initialFiles, showSec
           )}
         </div>
       </div>
+      {pickingFolder && (
+        <FolderBrowser
+          isOpen
+          onClose={() => setPickingFolder(false)}
+          onConfirm={paths => { setPickingFolder(false); if (paths[0]) setAudioFolder(paths[0]); }}
+          browseFn={browseLocal}
+          singleSelect
+          title="Save this audio in"
+          initialPath={audioFolder}
+        />
+      )}
     </div>,
     document.body
   );
